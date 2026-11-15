@@ -1,0 +1,23 @@
+[project]
+name = "ai-sniper"
+version = "0.1.0"
+description = "Multi-layered AI text detection. Layer 1: Binoculars zero-shot detection (arXiv:2401.12070); huggingface (default) or ollama provider."
+requires-python = ">=3.13"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "httpx>=0.27",
+    "pydantic>=2.7",
+    "tokenizers>=0.20",
+    "huggingface-hub>=0.30",
+    "torch>=2.6",
+    "transformers>=4.51",
+    "accelerate>=1.0",
+    "bitsandbytes>=0.50",
+    "scikit-learn>=1.6",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+addopts = "-q"

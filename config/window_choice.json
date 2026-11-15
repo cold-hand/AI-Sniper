@@ -1,0 +1,11 @@
+{
+  "window_words": 180,
+  "stride_words": 90,
+  "chosen_by": "segment cv accuracy (calibration data only, scripts/evaluate_layer4.py sweep)",
+  "table": [
+    {"window_words": 60, "cv_accuracy": 0.8616, "cv_auc": 0.9603},
+    {"window_words": 90, "cv_accuracy": 0.881, "cv_auc": 0.9724},
+    {"window_words": 120, "cv_accuracy": 0.902, "cv_auc": 0.9755},
+    {"window_words": 180, "cv_accuracy": 0.9102, "cv_auc": 0.9827}
+  ]
+}

@@ -1,0 +1,457 @@
+# AI-Sniper
+
+Multi-layered AI text detection. **Layer 1** implements the Binoculars zero-shot
+detector from *Spotting LLMs With Binoculars: Zero-Shot Detection of
+Machine-Generated Text* (arXiv:2401.12070, ICML 2024), served end-to-end on
+Ollama.
+
+## Layer 1 methods
+
+Each method is a class implementing the domain interface
+`DetectionMethod.inspect(text: str) -> float` (`src/ai_sniper/domain/layer1/method.py`),
+registered in the composition root and reachable through one HTTP endpoint.
+
+| Registry name       | Paper metric | Meaning |
+|---------------------|--------------|---------|
+| `perplexity`        | log-PPL (Eq. 2)  | Average per-token negative log-likelihood of the text. Per the paper's default formulation (appendix Table 3 / reference code), computed with the performer (instruct) model. |
+| `cross_perplexity`  | log-X-PPL (Eq. 3)| Observer-weighted average of the performer's per-token log-likelihood: `-sum_v p_obs(v) log p_perf(v)`. |
+| `binoculars` (default) | B (Eq. 4)    | `log-PPL / log-X-PPL`; below the threshold means "most likely AI-generated". |
+
+Scores are raw floats in the paper's log-scale convention. Classification
+thresholds (reference repo, Falcon-7B pair): `0.9015310749276843` for F1,
+`0.8536432310785527` for 0.01% FPR. The Qwen 3B pair and the quantized GGUF
+weights shift these; calibrate thresholds on your own data before trusting
+labels. The API returns raw scores, not verdicts.
+
+## Layer 2 & ensemble
+
+Layer 2 is the `desklib/ai-text-detector-v1.01` classifier: a fine-tuned
+`microsoft/deberta-v3-large` with a mean-pooling linear head
+(`DesklibAIDetectionModel` per the model card). The checkpoint loads with
+`strict=True` (no missing/unexpected keys) into the exact same parameter
+layout; `inspect(text)` returns the **raw pre-sigmoid logit** so linear
+calibration stays well-behaved. Layer 2 always scores ASCII-normalized text
+(`’`→`'`, `“”`→`"`, `—`→`--`, deterministic and idempotent, see
+`application/text_normalization.py`); the caller's text is never mutated, so
+layer-3 stylometry still reads the original string (em-dash density etc.). Texts up to `DESKLIB_MAX_TOKENS` (1024) run
+as a single window; longer texts go through sliding windows
+(`DESKLIB_WINDOW_STRIDE` between starts, default 512) whose logits are
+mean-pooled - one batched forward pass per text either way.
+
+| Endpoint | Body | Response |
+|----------|------|----------|
+| `POST /layer2/inspect` | `{"text": "...", "method": "desklib"}` (default `desklib`) | `{"method", "score"}` |
+| `POST /ensemble/inspect` | `{"text": "..."}` | `{"ai_likelihood", "verdict", "layer_scores"}` |
+
+`layer_scores` covers every registered inspector: `perplexity`,
+`cross_perplexity`, `binoculars`, `desklib`, `stylometry`, `llm_judge` (the
+judge joins when `ENABLE_LLM_JUDGE` is on). A failing layer is omitted from
+`layer_scores` (graceful degradation); the endpoint only errors when every
+layer fails. Since the 300-sample calibration the judge is **registered but
+weighted out of the ensemble fit** (its rubric scores were anti-correlated with
+the label on modern multi-model data; ablation `scripts/weight_ablation.py`
+showed CV quality equal and better Thalassa/chat behavior without it, plus no
+Ollama cold-start latency). Set weights including `llm_judge` to re-enable.
+
+`ai_likelihood` = `sigmoid(bias + Σ weight_i * score_i) * 100` over the raw
+layer scores, with verdict bands `unlikely` < 35 ≤ `uncertain` ≤ 65 < `likely`.
+Parameters load from `ENSEMBLE_WEIGHTS_PATH` (default
+`config/ensemble_weights.json`; bootstrap weights ship with a positive
+`desklib` weight and negative `binoculars` weight - recalibrate before
+trusting verdicts).
+
+### Calibrating the ensemble
+
+```bash
+# data/calibration.jsonl: one {"text": ..., "label": 0|1} per line (0=human, 1=ai)
+.venv/Scripts/python.exe scripts/calibrate_ensemble.py \
+    --input data/calibration.jsonl --output config/ensemble_weights.json
+
+# instant weight-only refits (feature pruning etc.) from the persisted matrix
+.venv/Scripts/python.exe scripts/refit_weights.py --drop llm_judge
+.venv/Scripts/python.exe scripts/weight_ablation.py   # compare feature subsets
+```
+
+Scores every sample through **all registered inspectors**, fits scikit-learn
+`LogisticRegression` (L2), reports **in-sample and 5-fold CV accuracy /
+ROC-AUC** and writes the calibrated `bias`/`weights`. The scored matrix is
+persisted to `--matrix` (default `data/calibration_matrix.jsonl`) so follow-up
+refits are instant (`--load-matrix`, `refit_weights.py`). Fold count auto-clamps
+to per-class counts.
+
+**Current dataset (300 samples, 150/150):** human = 104 Project Gutenberg
+passages (24 books) + 46 English-Wikipedia revisions from 2017-12-31 (provenance
+`url`/`revision_ts` per row); AI = 143 fresh generations across qwen2.5-3b-instruct,
+llama3.2-3b, glm-5.3-flash:cloud and kimi-k3:cloud (26 prompt genres) + 7 verified
+anchors. Raw rows with provenance/prompt live in `data/corpus/`. Build scripts:
+`scripts/build_human_samples.py`, `scripts/build_ai_samples.py`,
+`scripts/assemble_calibration.py`, `scripts/audit_corpus.py`.
+
+**Live fit v6** (judge dropped from the *fit* - see below): accuracy 0.9733
+in-sample = 5-fold CV, ROC-AUC 0.994, FPR 0.0. Weights: bias −7.81;
+cross_perplexity +1.38, desklib +1.37, perplexity +1.01, stylometry +0.33,
+binoculars −0.16. Known limit: the human class covers formal/archaic registers
+(encyclopedic, pre-1929 prose) - short casual chat lands near the boundary
+(≈60% "uncertain"); adding a modern casual human register is the highest-value
+dataset follow-up.
+
+### Detector comparison (10 samples vs ZeroGPT + Sapling)
+
+Ten samples from the calibration corpus (5 AI: one per generator family + one
+extra; 5 human: Gutenberg fiction/science + pre-2018 Wikipedia) scored through
+our live `POST /ensemble/inspect` (fit v6), the ZeroGPT web UI and Sapling's
+AI detector (driven with a real browser, 2026-11-14). Scores are each tool's
+native output; Sapling checks the first 2,000 characters. Raw captures:
+`data/comparison/{comparison_samples.json,zerogpt_results.jsonl,sapling_results.jsonl}`.
+
+| sample (label) | AI-Sniper v6 | AI-Sniper L4 | ZeroGPT | Sapling |
+|---|---|---|---|---|
+| ai-qwen2.5 (ai) | 100.0% likely | 100.0% likely | 100% AI | 100.0% AI |
+| ai-qwen2.5-2 (ai) | 100.0% likely | 100.0% likely | 100% AI | 100.0% AI |
+| ai-llama3.2 (ai) | 100.0% likely | 100.0% likely | 100% AI | 99.9% AI |
+| ai-glm-5.3-flash (ai) | 100.0% likely | 97.0% likely | 100% AI | 99.7% AI |
+| ai-kimi-k3 (ai) | 100.0% likely | 98.3% likely | 100% AI | 90.9% AI |
+| gutenberg-fiction (human) | 0.0% unlikely | 0.0% unlikely | 0% AI | 0.5% AI |
+| gutenberg-fiction-2 (human) | 29.8% unlikely | 0.0% unlikely | 0% AI | **65.4% AI** |
+| gutenberg-science (human) | 1.3% unlikely | 0.0% unlikely | 0% AI | 0.0% AI |
+| wikipedia-Science (human) | 4.4% unlikely | 0.0% unlikely | 0% AI | 0.1% AI |
+| wikipedia-History (human) | 30.8% unlikely | 3.6% unlikely | 0% AI | 18.4% AI |
+
+Same 10 samples: ZeroGPT/Sapling captures are the 2026-11-14 browser runs; the
+L4 column is the layer-4 document model (2026-11-14 live re-score,
+`data/comparison/layer4_results.jsonl`): **10/10 correct in both directions** -
+it also stays at 0% on the archaic-fiction passage Sapling false-flags (65.4%)
+and drops wiki-History from v6's boundary-adjacent 30.8% to 3.6%. Caveats stay:
+n=10, our own calibration corpus (favorable to us), ZeroGPT saturated outputs,
+Sapling first-2,000-chars. Rebuild any time: `scripts/build_comparison_samples.py`
++ `data/comparison/` notes.
+
+### Hybrid-composition cases (mixed provenance)
+
+15 more cases where the text is genuinely mixed: human and AI parts spliced at
+sentence boundaries, word shares targeted per bucket (5 × 50/50, 5 × 75-AI/25-human,
+5 × 75-human/25-AI). Pairs reuse the same human/AI samples as the table above
+(one per index), so the ratio is the isolated variable, and AI-first/human-first
+order alternates. Builder: `scripts/build_hybrid_samples.py`; raw captures in
+`data/comparison/hybrid_samples.json` (+ `hybrid_zerogpt_results.jsonl`,
+`hybrid_sapling_results.jsonl`). Scores are per-tool native output (ZeroGPT UI %;
+Sapling aggregate "AI-detection score" over the first 2,000 chars).
+
+| case (true AI word share) | AI-Sniper v6 | ZeroGPT | Sapling |
+|---|---|---|---|
+| hybrid-50-50-1 (48.9%) | 98.4% | 48.9% | 5.1% |
+| hybrid-50-50-2 (47.4%) | 99.9% | 47.4% | 4.3% |
+| hybrid-50-50-3 (48.1%) | 97.0% | 47.7% | 4.8% |
+| hybrid-50-50-4 (50.5%) | 91.8% | 50.0% | 5.7% |
+| hybrid-50-50-5 (54.7%) | 100.0% | 54.7% | 5.4% |
+| hybrid-75pct-ai-1 (76.6%) | 100.0% | 76.6% | 15.6% |
+| hybrid-75pct-ai-2 (75.7%) | 100.0% | 75.7% | 12.1% |
+| hybrid-75pct-ai-3 (76.5%) | 99.7% | 76.1% | 34.8% |
+| hybrid-75pct-ai-4 (75.8%) | 99.7% | 75.6% | 15.5% |
+| hybrid-75pct-ai-5 (75.8%) | 100.0% | 75.8% | 13.7% |
+| hybrid-75pct-human-1 (26.9%) | 37.3% | 26.9% | 3.9% |
+| hybrid-75pct-human-2 (26.1%) | 60.8% | 26.1% | 1.6% |
+| hybrid-75pct-human-3 (32.7%) | 82.4% | 32.3% | 2.8% |
+| hybrid-75pct-human-4 (22.2%) | 19.4% | 21.6% | 2.6% |
+| hybrid-75pct-human-5 (27.1%) | 94.8% | 27.1% | 4.0% |
+
+Reading, honestly:
+- **ZeroGPT interpolated the mix almost perfectly** (every case within ~1 point
+  of the true word share). Its free UI turns out to be share-tracking, not a
+  binary classifier, on these constructs.
+- **AI-Sniper v6 is a document-level classifier, not a share meter**: any sizable
+  AI chunk pulls the whole document toward "likely" (50/50 reads 92-100%, 75AI
+  reads ~100%). At 75% human the verdict scatters (19-95%) depending mostly on
+  which model supplies the 25% AI chunk - formal LLM prose drags scores up hard,
+  conversational AI prose barely registers.
+- **Sapling massively under-calls mixed text** (4-6% on true 50/50, 12-35% on
+  true 75% AI) - its aggregate score does not surface substantial human-lookalike
+  AI portions on these hybrids.
+- Same smoke-grade caveats as above: n=5 per bucket, junctions are sentence
+  splices (a real editor would blend differently), and the AI parts are from our
+  own calibration corpus.
+
+Layer-4 re-score through the policy document model (live, 2026-11-14; same
+`layer4_results.jsonl` capture): the verdict side changed fundamentally.
+
+| case (true AI word share) | v6 likelihood | L4 likelihood | L4 verdict | L4 policy flag |
+|---|---|---|---|---|
+| hybrid-50-50-1 (48.9%) | 98.4% likely | 45.3% | uncertain | no |
+| hybrid-50-50-2 (47.4%) | 99.9% likely | 99.8% | likely | yes |
+| hybrid-50-50-3 (48.1%) | 97.0% likely | 8.4% | unlikely | no |
+| hybrid-50-50-4 (50.5%) | 91.8% likely | 96.1% | likely | yes |
+| hybrid-50-50-5 (54.7%) | 100.0% likely | 95.9% | likely | yes |
+| hybrid-75pct-ai-1 (76.6%) | 100.0% likely | 99.9% | likely | yes |
+| hybrid-75pct-ai-2 (75.7%) | 100.0% likely | 100.0% | likely | yes |
+| hybrid-75pct-ai-3 (76.5%) | 99.7% likely | 32.5% | unlikely | no |
+| hybrid-75pct-ai-4 (75.8%) | 99.7% likely | 98.2% | likely | yes |
+| hybrid-75pct-ai-5 (75.8%) | 100.0% likely | 100.0% | likely | yes |
+| hybrid-75pct-human-1 (26.9%) | 37.3% | 0.0% | unlikely | no |
+| hybrid-75pct-human-2 (26.1%) | 60.8% | 0.0% | unlikely | no |
+| hybrid-75pct-human-3 (32.7%) | 82.4% likely | 3.6% | unlikely | no |
+| hybrid-75pct-human-4 (22.2%) | 19.4% | 0.0% | unlikely | no |
+| hybrid-75pct-human-5 (27.1%) | 94.8% likely | 9.4% | unlikely | no |
+
+- **75%-human hybrids: v6 false-flagged 3/5 as "likely"; L4 flags 0/5** - the
+  policy labels did exactly what the rule wants (75% human + 25% AI passes).
+- 75%-AI: 4/5 flagged; hybrid-75pct-ai-3 under-called (32.5% unlikely) and its
+  estimated_ai_share of 100.0% is the only part of the payload that still
+  says "substantially AI" - a known judge/feature miss worth inspecting.
+- 50/50: v6 screamed "likely" on all five; L4 surfaces 3/5 for review, reads
+  one as uncertain and one as plainly human - honest ambiguity on a construct
+  the rule considers ambiguous.
+
+## Layer 4 (windowed AI-share + policy document model)
+
+### Definitions (exposed by `POST /ensemble/inspect`, never conflated)
+
+- `ai_likelihood` (0-100): probability the post is FULLY AI-written - the
+  moderation-relevant quantity.
+- `estimated_ai_share` (0-100): word-weighted share of the post that looks
+  AI-written, from per-sentence calibrated probabilities.
+- Review policy (config, not code - `SHARE_REVIEW_THRESHOLD`, default 70):
+  `review_policy.flag_for_review` = ai_likelihood > 65 AND estimated_ai_share
+  >= threshold. Mixed posts surface for human review; never auto-labeled.
+
+### Pipeline
+
+- `domain/layer4/windows.py` - Reddit-aware sentence splitter (punctuation AND
+  newlines; bullets and emoji-preserving; no empty lines) and word-based
+  overlapping windows (WINDOW_WORDS/WINDOW_STRIDE_WORDS env; default chosen by
+  the sweep below; windows always end on sentence boundaries; short docs are a
+  single window). Window scores map back to sentences as the average over
+  their covering windows; share = word-weighted fraction of sentences with
+  calibrated probability >= 0.5.
+- Segment calibrator: a one-variable logistic on the desklib raw window logit
+  (`config/segment_calibration.json`), fitted on windows labeled by their
+  AI-word-share >= 0.5 from per-sentence provenance
+  (`data/calibration_layer4.jsonl`). Desklib logits run in one batched
+  inference per document (`WindowedDesklibMethod`), keeping the
+  `AsciiNormalizedMethod` decoration.
+- Document features: window_logit_mean / p90 / std, estimated_ai_share,
+  binoculars, stylometry, llm_judge, llm_judge_specificity (the judge runs
+  ONCE on the full raw document and now also answers "does this contain
+  specific, personal details and ideas, or generic content?").
+- Policy training labels: human and AI-polished human (light + heavy, 4
+  models) = 0 allowed; fully AI and AI-lightly-edited = 1 not allowed; 50/50
+  hybrids excluded (ambiguous under the rule).
+
+### Calibration results (training data)
+
+- Layer-4 data: 344 rows (150 human + 150 AI corpus + 15 provenance hybrids +
+  12 light / 12 heavy AI-polish across 4 models + 12 AI-lightly-edited).
+- Window sweep (calibration only, 5-fold CV): 60w 0.8616 / 90w 0.881 / 120w
+  0.902 / **180w 0.9102 (AUC 0.9827) -> chosen** (`config/window_choice.json`,
+  stride 90; Settings falls back to it when WINDOW_WORDS is unset).
+- Segment calibrator at 180w: 787 windows, CV accuracy 0.9102, CV-AUC 0.9827
+  (bias -0.627, weight +0.823).
+- Document model (140 stratified rows, 76 human / 64 ai): accuracy 0.9857 =
+  CV 0.9857, ROC-AUC 0.9998. Weights: window_logit_p90 +0.83 (largest),
+  window_logit_mean +0.38, std +0.46, share +0.095, binoculars -0.08,
+  stylometry -0.10, llm_judge -0.06, llm_judge_specificity +0.28; the two
+  judge coefficients are small and plausibly collinear-correcting.
+
+### Held-out results (data/heldout/, 43 rows, no leakage: SHA-256 checked)
+
+Sources are NEW: 8 pre-2016-07 Wikipedia revisions + later-offset Gutenberg
+paragraphs + 10 fresh generations on new causal topics + 9 polished/edited
+variants + 12 hybrids (true share recorded per row).
+
+| metric (held-out, review rule) | result |
+|---|---|
+| detection rate, fully AI | 5/10 = 50.0% |
+| detection rate, AI lightly edited | 2/3 = 66.7% |
+| FALSE-positive rate, pure human | 1/12 = 8.3% |
+| FALSE-positive rate, AI-polished (LIGHT) | 0/3 = 0.0% |
+| FALSE-positive rate, AI-polished (HEAVY) | 2/3 = 66.7% |
+| FALSE-positive rate, 75%-human hybrids | 1/4 = 25.0% |
+| share MAE on hybrids (n=12) | 48.7 points |
+| held-out segment accuracy / AUC (n=71) | 0.5634 / 0.4761 |
+| length buckets (mean estimated share) | <100w 66.7% / 100-300w 51.5% / >300w 25.3% |
+
+Reading this honestly: on calibration corpus material layer 4 works (CV
+0.986, share tracks construction), but on FRESH sources the desklib window
+signal barely separates casual short AI posts from archival human writing
+(segment AUC ~0.48), which also drags the share meter (bimodal 0%/100%
+estimates, ~49-point MAE). Light AI-polish passes the review rule as intended
+(0/3 flagged); HEAVY AI-polish is currently indistinguishable from fully-AI
+(2/3 flagged) - the current policy would surface those to a moderator rather
+than auto-pass them, which is the conservative failure mode. Detection of
+casual fully-AI posts is only 50%. ZeroGPT/Sapling official-API comparison
+requires `ZERO_GPT_API_KEY` / `SAPLING_API_KEY` env vars (Sapling caps ~6k
+characters per call); the evaluation skips them with a printed note when the
+keys are absent.
+
+## Layer 3 (stylometry + qualitative judge)
+
+Both layer-3 inspectors receive the **raw, un-normalized text** - stylometry
+measures em-dash density, so `AsciiNormalizedMethod` must never wrap them.
+
+- `domain/layer3/stylometry.py` (pure, deterministic, bounded 0-10):
+  `0.6*dashes/100w + 0.4*semicolons/100w + 1.5*trope-markers/100w +
+  3.0*inverse-CV(sentence-length uniformity)`, clamped to [0, 10]. Trope
+  markers: "not just", "wasn[''t] that", "only to find", "realized the real"
+  (case-insensitive, typographic-apostrophe variant included). It catches
+  stylized AI fiction the statistical layers miss (Thalassa-style paragraphs
+  score ~5.3 while desklib reads them human-ish); formal LLM prose scores
+  low here, which desklib covers instead.
+- `infrastructure/layer3/ollama_judge.py`: `llm_judge` queries the local
+  Ollama server via `/api/chat` (`format: "json"`, `temperature: 0.0`,
+  `OLLAMA_JUDGE_MODEL` default `qwen2.5:3b-instruct`) with a strict forensic
+  literary-critic rubric. Returns the clamped 1.0-5.0 float (1 = organic
+  human with natural imperfections, 5 = heavily synthetic LLM prose).
+  Unreachable Ollama raises `LlmJudgeUnavailableError`; malformed replies
+  raise `LlmJudgeResponseError` - both are omitted from the ensemble
+  gracefully. Toggle with `ENABLE_LLM_JUDGE=true|false` (default true).
+
+| `ENABLE_LLM_JUDGE` | `true`                   | Layer-3 Ollama judge toggle |
+| `OLLAMA_JUDGE_MODEL` | `qwen2.5:3b-instruct`  | Judge chat model |
+
+## Models & provider
+
+`LAYER1_PROVIDER` selects the layer-1 backend (default `huggingface`):
+
+### huggingface (default) - single-pass, exact, true base weights
+
+- Observer: `Qwen/Qwen2.5-3B` (`HF_OBSERVER_MODEL`)
+- Performer: `Qwen/Qwen2.5-3B-Instruct` (`HF_PERFORMER_MODEL`)
+- One `torch.no_grad()` forward pass **per model per request** (exact
+  full-vocabulary `log_softmax` in float32), so scoring runs in ~1 second
+  instead of Ollama's per-position request rounds.
+- The true base and instruct checkpoints are used - the Ollama library tags
+  `qwen2.5:3b` / `qwen2.5:3b-instruct` both resolve to the same quantized
+  GGUF blob (identical digest), which cannot implement the two-model
+  construction faithfully.
+- Adapter emits domain `TokenObservation`s: `actual_logprob` is the exact
+  log-prob of the real next token (never floored), `ranked` is the
+  top-`HF_TOP_K` support (default 1000) with `tail_floor` as its lowest
+  entry, so the domain's truncated cross-perplexity approximation error is
+  far smaller than Ollama's top-20.
+- Weight downloads happen once (`~12 GB total`). **`C:` has limited space on
+  this machine - set `HF_CACHE_DIR=D:\hf-cache` (user env) to place the hub
+  cache on D:.** Models are cached as process singletons at startup.
+- 2x bf16 3B models (~12.4 GB) exceed this machine's 12 GB GPU; `device_map="auto"`
+  will offload layers to CPU, which slows scoring to seconds-per-forward. On a
+  12 GB card set `LOAD_IN_4BIT=true` (bitsandbytes, already in this venv) for
+  fully-resident weights and ~1 s per scored document - recommended.
+- The reference thresholds (`0.8536` low-FPR / `0.9015` accuracy) were
+  calibrated on the falcon-7b pair. B values scale differently with other
+  pairs (e.g. Qwen2.5-3B's own scores sit near 1.0-1.4 on this smoke's texts),
+  so per the paper's own guidance, recalibrate the threshold on data you
+  control before trusting verdict labels. The API returns raw scores.
+  Quantization also shifts scores (4-bit moved one smoke text's X-PPL from
+  3.13 to 3.80 vs bf16), so calibrate in the serving mode (`LOAD_IN_4BIT`).
+- `DEVICE` env var overrides placement (`cuda` default when available, else
+  `cpu`).
+
+### ollama - incremental per-position scoring
+
+- Observer: `qwen2.5:3b`, performer: `qwen2.5:3b-instruct` on the server
+  (`OLLAMA_BASE_URL`, default `http://127.0.0.1:11434`). Both share the
+  Qwen2.5 tokenizer, which the method requires; note the identical-weights
+  caveat above makes scores directional only.
+
+## How scoring works on Ollama (and its fidelity limits)
+
+Ollama (verified on 0.40.16) only reports logprobs for *generated* tokens,
+capped at `top_logprobs=20`, and exposes no tokenize/prompt-logprob endpoints.
+The adapter therefore scores a text as follows:
+
+1. The text is tokenized locally with the small tokenizer files of
+   `HF_TOKENIZER_REPO` (tokenizer.json only - no model weights are used
+   outside Ollama).
+2. For every token position, the decoded prefix is sent as a `raw` prompt
+   with `num_predict=1` and `logprobs`; the distribution over the next token
+   is collected from the top-20 candidates. Prefixes that would re-tokenize
+   differently (BPE merge artifacts) are skipped, and prefix token counts are
+   what the model itself scores, so positions stay aligned across the two
+   models.
+3. When the actually-next token is not among the top-20, its log-likelihood
+   is estimated by the tail floor (logprob of the 20th-ranked candidate), a
+   conservative bound. Truncated supports are renormalized in the
+   cross-perplexity sum.
+4. Sampling options are pinned (`temperature=1.0, top_k=0, top_p=1.0,
+   min_p=0, repeat_penalty=1.0`) for every scoring request on both models.
+
+Documented consequences: `perplexity` tends to under-estimate for unseen
+tokens, and `cross_perplexity` truncates the observer's support to its top-20.
+The pure math itself is exact (see `domain/layer1/metrics.py` and its unit
+tests); fidelity is bounded by what Ollama reports. These same effects apply
+to any serving stack exposing only top-k logprobs.
+
+Speed: every position costs one HTTP request per model (cheap prompt-cached
+prefills). Expect ~2-3 requests/second of wall time per model on a laptop;
+512 observed tokens is the configured ceiling (`MAX_TOKEN_OBSERVED`).
+
+## Run
+
+```bash
+# one-time user environment for the default huggingface provider (C: is short on space):
+setx HF_CACHE_DIR "D:\hf-cache"
+npm run start            # uvicorn on 127.0.0.1:8755 (package.json script)
+```
+
+First startup with the huggingface provider downloads the model weights once
+(~12 GB into `HF_CACHE_DIR` for layer 1, ~1.7 GB for the layer-2 desklib
+classifier) and loads them as singletons; subsequent starts load from disk.
+For the Ollama provider instead: `ollama pull qwen2.5:3b &&
+ollama pull qwen2.5:3b-instruct`, then set `LAYER1_PROVIDER=ollama`.
+
+### Endpoints
+
+```bash
+curl http://127.0.0.1:8755/layer1/methods
+curl -X POST http://127.0.0.1:8755/layer1/inspect \
+     -H "content-type: application/json" \
+     -d '{"text": "Dr. Capy Cosmos, a capybara unlike any other, ..."}'
+# -> {"method": "binoculars", "score": 0.73}
+```
+
+`POST /layer1/inspect` accepts `{"text": "...", "method": "perplexity"}`;
+omit `method` for the default (`binoculars`). Errors: blank/short text -> 422,
+unknown method -> 400, Ollama unavailable -> 502.
+
+### Scripts
+
+```bash
+npm run test                                                  # pytest via the venv
+.venv/Scripts/python.exe scripts/smoke_layer1.py              # real-model smoke test
+```
+
+## Configuration (environment variables)
+
+| Variable            | Default                  | Meaning |
+|---------------------|--------------------------|---------|
+| `LAYER1_PROVIDER`   | `huggingface`            | `huggingface` or `ollama` scoring backend |
+| `OLLAMA_BASE_URL`   | `http://127.0.0.1:11434` | Ollama server |
+| `OBSERVER_MODEL`    | `qwen2.5:3b`             | Ollama observer tag |
+| `PERFORMER_MODEL`   | `qwen2.5:3b-instruct`    | Ollama performer tag |
+| `HF_OBSERVER_MODEL` | `Qwen/Qwen2.5-3B`        | HuggingFace observer repo |
+| `HF_PERFORMER_MODEL`| `Qwen/Qwen2.5-3B-Instruct` | HuggingFace performer repo |
+| `HF_TOP_K`          | `1000`                   | Logit-support depth passed to domain math |
+| `DEVICE`            | `cuda` if available      | Model placement override |
+| `LOAD_IN_4BIT`      | `false`                  | bitsandbytes quantized loading |
+| `DESKLIB_MODEL`     | `desklib/ai-text-detector-v1.01` | Layer-2 classifier repo |
+| `DESKLIB_MAX_TOKENS`| `1024`                   | Desklib window size |
+| `DESKLIB_WINDOW_STRIDE` | `512`                | Sliding-window stride |
+| `ENSEMBLE_WEIGHTS_PATH` | `config/ensemble_weights.json` | Calibrated ensemble parameters |
+| `ENABLE_LLM_JUDGE` | `true` | Layer-3 Ollama judge toggle |
+| `OLLAMA_JUDGE_MODEL` | `qwen2.5:3b-instruct` | Judge chat model |
+| `TOP_LOGPROBS`      | `20`                     | Ollama provider only (provider cap) |
+| `MAX_TOKEN_OBSERVED`| `512`                    | Paper's document cap |
+| `HF_CACHE_DIR`      | hub default              | Where HF weights/tokenizers are stored |
+| `HF_TOKENIZER_REPO` | `Qwen/Qwen2.5-3B`        | Ollama provider's local tokenizer source |
+| `KEEP_ALIVE`        | `30m`                    | Ollama model residency |
+| `REQUEST_TIMEOUT_S` | `300`                    | Per-request HTTP timeout |
+
+## Architecture
+
+Strict N-tier DDD per AGENTS.md - `domain` (pure business rules, no framework
+or I/O dependencies), `application` (use cases + owned ports), `infrastructure`
+(Ollama client/adapter, local tokenization, method registry, IoC container),
+`presentation` (FastAPI DTOs and pass-through routes in
+`presentation/http/routes.py`). Components depend only on interfaces;
+constructor injection everywhere; the composition root is
+`infrastructure/container.py`. Unit tests never touch real infrastructure:
+Ollama is exercised through fakes (recorded HTTP transport), live models are
+only exercised by `scripts/smoke_layer1.py`.

@@ -1,0 +1,17 @@
+{
+  "feature_order": [
+    "perplexity",
+    "cross_perplexity",
+    "binoculars",
+    "desklib",
+    "stylometry"
+  ],
+  "bias": -7.809629276012003,
+  "weights": {
+    "perplexity": 1.0079915334178375,
+    "cross_perplexity": 1.3798400237238848,
+    "binoculars": -0.1625806876943181,
+    "desklib": 1.3711035213362717,
+    "stylometry": 0.33366214701203245
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "feature_order": [
+    "desklib_logit"
+  ],
+  "bias": -0.6265941353034507,
+  "weights": {
+    "desklib_logit": 0.8232524984549517
+  }
+}

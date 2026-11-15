@@ -1,0 +1,10 @@
+{
+    "name": "ai-sniper",
+    "version": "0.1.0",
+    "private": true,
+    "description": "AI text detection (Python/FastAPI). AGENTS.md mandates an npm test script; it delegates to pytest into the project venv.",
+    "scripts": {
+        "test": ".venv\\Scripts\\python.exe -m pytest",
+        "start": ".venv\\Scripts\\python.exe -m uvicorn --app-dir src ai_sniper.main:app --host 127.0.0.1 --port 8755"
+    }
+}
