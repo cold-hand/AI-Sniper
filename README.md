@@ -95,7 +95,7 @@ binoculars −0.16. Known limit: the human class covers formal/archaic registers
 (≈60% "uncertain"); adding a modern casual human register is the highest-value
 dataset follow-up.
 
-### Detector comparison (10 samples vs ZeroGPT + Sapling)
+### Detector comparison, in-sample (10 calibration-corpus samples vs ZeroGPT + Sapling)
 
 Ten samples from the calibration corpus (5 AI: one per generator family + one
 extra; 5 human: Gutenberg fiction/science + pre-2018 Wikipedia) scored through
@@ -126,7 +126,7 @@ n=10, our own calibration corpus (favorable to us), ZeroGPT saturated outputs,
 Sapling first-2,000-chars. Rebuild any time: `scripts/build_comparison_samples.py`
 + `data/comparison/` notes.
 
-### Hybrid-composition cases (mixed provenance)
+### Hybrid-composition cases (mixed provenance, in-sample)
 
 15 more cases where the text is genuinely mixed: human and AI parts spliced at
 sentence boundaries, word shares targeted per bucket (5 × 50/50, 5 × 75-AI/25-human,
