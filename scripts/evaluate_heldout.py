@@ -89,13 +89,26 @@ def score(text: str) -> dict:
     response = httpx.post(ENSEMBLE_URL, json={"text": text}, timeout=600.0)
     response.raise_for_status()
     payload = response.json()
+    sentence_preds = [
+        float(item["ai_probability"])
+        for item in (payload.get("sentence_scores") or [])
+    ]
     return {
         "ai_likelihood": round(payload["ai_likelihood"], 1),
         "estimated_ai_share": round(payload.get("estimated_ai_share", 0.0) or 0.0, 1),
         "verdict": payload["verdict"],
         "flag_for_review": bool(payload.get("review_policy", {}).get("flag_for_review", False)),
-        "sentence_count": len(payload.get("sentence_scores") or []),
+        "sentence_preds": sentence_preds,
     }
+
+
+def segment_accuracy(labels: list[int], preds: list[float]) -> float | None:
+    """Per-window segment accuracy: binary sentence prediction vs provenance."""
+    if not labels or not preds:
+        return None
+    pairs = list(zip(labels, preds))
+    hits = sum(1 for label, prob in pairs if (prob >= 0.5) == bool(label))
+    return hits / len(pairs)
 
 
 def zerogpt_score(text: str, api_key: str) -> dict | None:
@@ -223,6 +236,8 @@ def main() -> None:
         if "true_share" in row:
             entry["true_share"] = row["true_share"]
         entry.update(result)
+        if "sentence_labels" in row and row.get("sentence_labels"):
+            entry["segment_accuracy"] = segment_accuracy(row["sentence_labels"], result["sentence_preds"])
         if detectors_active["zerogpt"]:
             entry["zerogpt"] = zerogpt_score(row["text"], zerogpt_key)
         if detectors_active["sapling"]:
@@ -231,9 +246,8 @@ def main() -> None:
         if index % 25 == 0:
             print(f"scored {index}/{len(all_labeled)}")
 
-    # Per-sentence segment metrics for hybrids (needs response sentence scores).
     for entry in scored:
-        entry.pop("sentence_count", None)
+        entry.pop("sentence_preds", None)
 
     by_category = defaultdict(list)
     for entry in scored:
@@ -290,6 +304,9 @@ def main() -> None:
     if hybrid_rows:
         mae = sum(abs(e["estimated_ai_share"] - e["true_share"]) for e in hybrid_rows) / len(hybrid_rows)
         lines += ["## Hybrids", "", f"- share MAE: {mae:.1f} points over {len(hybrid_rows)} hybrids"]
+        segment_scores = [e["segment_accuracy"] for e in hybrid_rows if e.get("segment_accuracy") is not None]
+        if segment_scores:
+            lines.append(f"- per-sentence segment accuracy: {100.0 * sum(segment_scores) / len(segment_scores):.1f}% over {len(segment_scores)} sentence-labeled hybrids")
         for kind in ("hybrid-sentence-splice", "hybrid-paragraph-splice", "hybrid-edited-ai"):
             kind_rows = [e for e in hybrid_rows if e["category"] == kind]
             if kind_rows:
