@@ -84,7 +84,7 @@ def iter_raw_rows() -> itertools.chain:
         raise SystemExit(f"Webis-TLDR-17 zip md5 mismatch: {digest.hexdigest()} != {expected_md5}")
     print(f"using Webis-TLDR-17 (md5 verified): {zip_path}")
     with zipfile.ZipFile(zip_path) as archive:
-        member = next(name for name in archive.namelist() if name.endswith(".jsonl"))
+        member = next(name for name in archive.namelist() if name.endswith(".json"))
         print(f"streaming member: {member}")
         with archive.open(member) as raw_text:
             for line in raw_text:
