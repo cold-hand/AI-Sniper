@@ -40,8 +40,8 @@ PROMPTS = {
 }
 
 _STRENGTH_MODELS = {
-    "light": ["glm-4.7-flash", "deepseek-v4-flash:cloud"],
-    "heavy": ["deepseek-v4-flash:cloud", "glm-4.7-flash"],
+    "light": ["minimax-m3.1-flash:cloud", "deepseek-v4-pro:cloud"],
+    "heavy": ["deepseek-v4-pro:cloud", "minimax-m3.1-flash:cloud"],
 }
 
 

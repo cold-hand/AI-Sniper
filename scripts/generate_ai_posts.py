@@ -30,13 +30,13 @@ from ai_sniper.evaluation.leakage import assert_no_leakage, build_forbidden_inde
 PRIVATE = ROOT / "data/heldout/private"
 OLLAMA_URL = "http://127.0.0.1:11434/api/chat"
 
-MODELS = ["glm-4.7-flash", "deepseek-v4-flash:cloud", "minimax-m3.1-flash:cloud"]
+MODELS = ["minimax-m3.1-flash:cloud", "deepseek-v4-pro:cloud", "qwen3.8:27b"]
 MODEL_FALLBACKS = {
-    "glm-4.7-flash": [],
-    "deepseek-v4-flash:cloud": ["deepseek-v4-pro:cloud"],
     "minimax-m3.1-flash:cloud": [],
+    "deepseek-v4-pro:cloud": [],
+    "qwen3.8:27b": [],
 }
-_ANY_MODEL_FALLBACK = "qwen3.8:27b"
+_ANY_MODEL_FALLBACK = "minimax-m3.1-flash:cloud"
 TARGETS = {bucket: 50 for bucket in LENGTH_BUCKETS}
 
 _WORD_RANGES = {
