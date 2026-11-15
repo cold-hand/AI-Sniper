@@ -177,7 +177,11 @@ def main() -> None:
     rows: list[dict] = []
     for model_index, model in enumerate(MODELS):
         for bucket in LENGTH_BUCKETS:
-            per_bucket = args.per_model // len(LENGTH_BUCKETS) + (1 if bucket == LENGTH_BUCKETS[-1] else 0)
+            first_two = args.per_model // len(LENGTH_BUCKETS)
+            if bucket == LENGTH_BUCKETS[-1]:
+                per_bucket = args.per_model - 2 * first_two
+            else:
+                per_bucket = first_two
             rows.extend(generate_bucket_rows(model, bucket, per_bucket, rng, topics, log))
             print(f"{model} {bucket}: done")
 
