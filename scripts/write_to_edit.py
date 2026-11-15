@@ -21,6 +21,23 @@ SEED = 135711
 
 
 def main() -> None:
+    edit_target = PRIVATE / "to_edit.jsonl"
+    if edit_target.exists():
+        # The edit targets were already written (early generation run) - only do bookkeeping.
+        rows = [json.loads(line) for line in edit_target.read_text(encoding="utf-8").splitlines() if line.strip()]
+        picked_ids = {row["id"] for row in rows}
+        (PRIVATE / "ai_edit_selection.json").write_text(
+            json.dumps({"selected_ids": sorted(picked_ids), "note": "early allocation via scripts/generate_to_edit.py"}, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        all_ai = [json.loads(line) for line in (PRIVATE / "ai_posts.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+        remaining = [row for row in all_ai if row["id"] not in picked_ids]
+        (PRIVATE / "ai_posts_remaining.jsonl").write_text(
+            "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in remaining), encoding="utf-8"
+        )
+        print(f"existing to_edit.jsonl respected ({len(rows)} targets); ai slice {len(remaining)} posts -> ai_posts_remaining.jsonl")
+        return
+
     rows = [
         json.loads(line)
         for line in (PRIVATE / "ai_posts.jsonl").read_text(encoding="utf-8").splitlines()
