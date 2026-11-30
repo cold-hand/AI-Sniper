@@ -24,10 +24,11 @@ sys.path.insert(0, str(ROOT / "src"))
 from ai_sniper.evaluation.corpus_filters import word_count
 from ai_sniper.evaluation.wilson import wilson_pct
 
-PRIVATE = ROOT / "data/heldout/private"
-RESULTS = ROOT / "data/heldout/results"
-ENSEMBLE_URL = "http://127.0.0.1:8755/ensemble/inspect"
-FROZEN = ROOT / "data/heldout/FROZEN.json"
+PRIVATE = Path(os.environ.get("EVAL_PRIVATE_DIR", str(ROOT / "data/heldout/private")))
+RESULTS = Path(os.environ.get("EVAL_RESULTS_DIR", str(ROOT / "data/heldout/results")))
+ENSEMBLE_URL = os.environ.get("EVAL_BASE_URL", "http://127.0.0.1:8755/ensemble/inspect")
+FROZEN = Path(os.environ.get("EVAL_FROZEN", str(ROOT / "data/heldout/FROZEN.json")))
+SINGLE_INPUT = os.environ.get("EVAL_SINGLE_INPUT", "")
 
 # Third-party decision thresholds - FIXED here before any results are seen.
 THIRD_PARTY_THRESHOLD = 65.0  # percent AI
@@ -200,13 +201,22 @@ def main() -> None:
             f"FATAL: {checkpoint} already exists - a previous evaluation already ran or crashed. "
             "The frozen evaluation must run exactly once."
         )
-    humans = load_slice("human_posts.jsonl", "human", "human")
-    polished = load_slice("polished_posts.jsonl", "polished", "pol")
-    ai_rows = load_slice("ai_posts_remaining.jsonl", "ai", "ai")
-    edited_name = "edited.jsonl" if (PRIVATE / "edited.jsonl").exists() else "to_edit.jsonl"
-    edited = load_slice(edited_name, "ai_edited", "edit")
-    print(f"ai_edited slice sourced from {edited_name} (label 1, no provenance: edit originals overwritten)")
-    hybrids = load_slice("hybrids.jsonl", "hybrid", "hyb") if (PRIVATE / "hybrids.jsonl").exists() else []
+    if SINGLE_INPUT:
+        single_rows = [json.loads(line) for line in Path(SINGLE_INPUT).read_text(encoding="utf-8").splitlines() if line.strip().startswith("{")]
+        print(f"single-file input: {SINGLE_INPUT} ({len(single_rows)} rows)")
+        humans = [r for r in single_rows if r["category"] == "human"]
+        polished = [r for r in single_rows if str(r.get("category", "")).startswith("polished")]
+        ai_rows = [r for r in single_rows if r["category"] == "ai"]
+        edited: list[dict] = []
+        hybrids = [r for r in single_rows if str(r.get("category", "")).startswith("hybrid")]
+    else:
+        humans = load_slice("human_posts.jsonl", "human", "human")
+        polished = load_slice("polished_posts.jsonl", "polished", "pol")
+        ai_rows = load_slice("ai_posts_remaining.jsonl", "ai", "ai")
+        edited_name = "edited.jsonl" if (PRIVATE / "edited.jsonl").exists() else "to_edit.jsonl"
+        edited = load_slice(edited_name, "ai_edited", "edit")
+        print(f"ai_edited slice sourced from {edited_name} (label 1, no provenance: edit originals overwritten)")
+        hybrids = load_slice("hybrids.jsonl", "hybrid", "hyb") if (PRIVATE / "hybrids.jsonl").exists() else []
 
     zerogpt_key = os.environ.get("ZEROGPT_API_KEY")
     sapling_key = os.environ.get("SAPLING_API_KEY")
