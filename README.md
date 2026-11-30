@@ -455,3 +455,44 @@ constructor injection everywhere; the composition root is
 `infrastructure/container.py`. Unit tests never touch real infrastructure:
 Ollama is exercised through fakes (recorded HTTP transport), live models are
 only exercised by `scripts/smoke_layer1.py`.
+
+### Frozen held-out evaluation (2026-11-15, single run, no tuning)
+
+Dataset: 505 fresh documents built after a freeze (commit `9b1405ee`, weights/config SHAs
+verified before scoring). Human side: 150 pre-2022 Reddit posts (Webis-TLDR-17, CC BY 4.0,
+subreddit spread, 50/50/50 length buckets) + 60 AI-polished human posts (60 light + 60 heavy,
+2 models) + 60 constructed splice hybrids (30 sentence-level, 30 paragraph-level; targets
+25/50/75% AI share). AI side: 150 posts from minimax-m3.1-flash:cloud, deepseek-v4-pro:cloud,
+kimi-k2.7-code:cloud (none used in calibration), plus 25 hand-edited AI posts (document-level
+labels only; original pre-edit texts were overwritten in place, so sentence-level provenance
+is unavailable for them). Leakage gate: normalized-hash + 12-word shingles vs calibration
+corpora, all passed. ZeroGPT and Sapling legs skipped (no API keys configured).
+
+| Metric (policy = flag for review) | Value [95% CI] | n |
+|---|---|---|
+| FPR humans | 0.7% [0.1, 3.7] | 150 |
+| FPR polished light | 0.0% [0.0, 6.0] | 60 |
+| FPR polished heavy | 0.0% [0.0, 6.0] | 60 |
+| Detection, fully AI | **15.3% [10.4, 22.0]** | 150 |
+| Detection, AI hand-edited | 8.0% [2.2, 25.0] | 25 |
+| Detection, hybrids (share ≥ 70%) | 5.6% [1.0, 25.8] | 18 |
+| ROC-AUC (ai_likelihood, 505 docs) | 0.723 | 505 |
+| Share MAE (hybrids) | 47.2 points | 60 |
+| Per-sentence segment accuracy (hybrids) | 63.2% | 60 hybrids |
+
+Per length bucket (AI flag rate): under-100 12.5%, 100–300 12.5%, over-300 20.4%.
+Per human category: all landed in "other" (FPR 0.4%, n=270); per-bucket human FPR ≤ 2.0%.
+
+**Reading it honestly:** the detector almost never false-positives (usable as a high-precision
+flag), but recall on genuinely AI-generated 2026-era models is far below the 98.9% in-sample
+number. The calibration corpus (formal AI prose from qwen/llama/glm/kimi families) does not
+represent what cheap cloud models produce now. The weights are calibration-frozen and were NOT
+retuned on this set — this table is the honest generalization gap, and it falsifies the
+calibration-corpus accuracy headline for in-the-wild use. The next iteration needs calibration
+data drawn from generator families like the above (with human review), an external labeling
+check, and re-fitting before any deployment claim.
+
+Scope: Reddit-style short/medium posts only; no poetry, essays, or non-English text.
+Caveats: hybrids are splice-constructed (register artifacts); subreddit category coverage is
+thin outside common subs; third-party detectors untested (no keys); human corpus predates the
+current internet era (2022 cutoff) by design.
