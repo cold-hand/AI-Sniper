@@ -227,7 +227,10 @@ def main() -> None:
     for row in humans:
         all_labeled.append({"id": row["id"], "label": 0, "category": "human", "subreddit": row.get("subreddit"), "bucket": row.get("bucket"), "text": row["text"]})
     for row in polished:
-        all_labeled.append({"id": row["id"], "label": 0, "category": f"polished-{row['strength']}", "subreddit": row.get("subreddit"), "bucket": row.get("bucket"), "text": row["text"]})
+        category = str(row.get("category", ""))
+        if not category.startswith("polished"):
+            category = f"polished-{row.get('strength', 'unknown')}"
+        all_labeled.append({"id": row["id"], "label": 0, "category": category, "subreddit": row.get("subreddit"), "bucket": row.get("bucket"), "text": row["text"]})
     for row in ai_rows:
         all_labeled.append({"id": row["id"], "label": 1, "category": "ai", "bucket": row.get("bucket"), "text": row["text"]})
     for row in edited:
