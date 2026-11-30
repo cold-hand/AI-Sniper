@@ -77,9 +77,12 @@ def load_slice(name: str, default_category: str, id_prefix: str) -> list[dict]:
     path = PRIVATE / name
     rows = []
     for line in path.read_text(encoding="utf-8").splitlines():
-        if not line.strip():
+        stripped = line.strip()
+        if not stripped:
             continue
-        row = json.loads(line)
+        if not stripped.startswith("{"):
+            continue  # tolerate stray non-JSON lines (e.g. human notes)
+        row = json.loads(stripped)
         rows.append(row)
     print(f"loaded {len(rows):3d} rows from {name}")
     return rows
@@ -191,10 +194,18 @@ def main() -> None:
     )
 
     RESULTS.mkdir(parents=True, exist_ok=True)
+    checkpoint = RESULTS / "checkpoint.jsonl"
+    if checkpoint.exists():
+        raise SystemExit(
+            f"FATAL: {checkpoint} already exists - a previous evaluation already ran or crashed. "
+            "The frozen evaluation must run exactly once."
+        )
     humans = load_slice("human_posts.jsonl", "human", "human")
     polished = load_slice("polished_posts.jsonl", "polished", "pol")
     ai_rows = load_slice("ai_posts_remaining.jsonl", "ai", "ai")
-    edited = load_slice("edited.jsonl", "ai_edited", "edit") if (PRIVATE / "edited.jsonl").exists() else []
+    edited_name = "edited.jsonl" if (PRIVATE / "edited.jsonl").exists() else "to_edit.jsonl"
+    edited = load_slice(edited_name, "ai_edited", "edit")
+    print(f"ai_edited slice sourced from {edited_name} (label 1, no provenance: edit originals overwritten)")
     hybrids = load_slice("hybrids.jsonl", "hybrid", "hyb") if (PRIVATE / "hybrids.jsonl").exists() else []
 
     zerogpt_key = os.environ.get("ZEROGPT_API_KEY")
@@ -211,18 +222,23 @@ def main() -> None:
         all_labeled.append({"id": row["id"], "label": 1, "category": "ai", "bucket": row.get("bucket"), "text": row["text"]})
     for row in edited:
         all_labeled.append({"id": row["id"], "label": 1, "category": "ai_edited", "bucket": row.get("bucket", "n/a"), "text": row["text"]})
+    hybrid_texts = []
     for row in hybrids:
-        all_labeled.append(
+        units = row["sentence_units"]
+        joiner = "\n\n" if any("\n" in unit for unit in units) else " "
+        hybrid_texts.append(
             {
                 "id": row["id"],
                 "label": int(row["doc_label"]),
                 "category": f"hybrid-{row['kind']}",
                 "true_share": row["true_ai_word_share"],
-                "sentence_units": row["sentence_units"],
                 "sentence_labels": row["sentence_labels"],
-                "text": row["text"],
+                "text": joiner.join(units),
             }
         )
+
+    for row in hybrid_texts:
+        all_labeled.append(row)
 
     scored: list[dict] = []
     for index, row in enumerate(all_labeled, start=1):
@@ -242,9 +258,12 @@ def main() -> None:
             entry["zerogpt"] = zerogpt_score(row["text"], zerogpt_key)
         if detectors_active["sapling"]:
             entry["sapling"] = sapling_score(row["text"], sapling_key)
+        entry.pop("sentence_preds", None)
         scored.append(entry)
+        with (RESULTS / "checkpoint.jsonl").open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
         if index % 25 == 0:
-            print(f"scored {index}/{len(all_labeled)}")
+            print(f"scored {index}/{len(all_labeled)}", flush=True)
 
     for entry in scored:
         entry.pop("sentence_preds", None)

@@ -45,22 +45,32 @@ _STRENGTH_MODELS = {
 }
 
 
-def chat(model: str, system: str, user: str, timeout: float = 180.0) -> str:
-    response = httpx.post(
-        OLLAMA_URL,
-        json={
-            "model": model,
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": user},
-            ],
-            "stream": False,
-            "options": {"temperature": 0.3, "num_ctx": 8192},
-        },
-        timeout=timeout,
-    )
-    response.raise_for_status()
-    return str(response.json()["message"]["content"])
+def chat(model: str, system: str, user: str, temperature: float, timeout: float = 300.0) -> str:
+    import time
+
+    last_error: Exception | None = None
+    for attempt in range(3):
+        try:
+            response = httpx.post(
+                OLLAMA_URL,
+                json={
+                    "model": model,
+                    "messages": [
+                        {"role": "system", "content": system},
+                        {"role": "user", "content": user},
+                    ],
+                    "stream": False,
+                    "options": {"temperature": temperature, "num_ctx": 8192},
+                },
+                timeout=timeout,
+            )
+            response.raise_for_status()
+            return str(response.json()["message"]["content"])
+        except (httpx.HTTPError, KeyError) as error:
+            last_error = error
+            print(f"  attempt {attempt + 1}/3 failed ({model}): {str(error)[:140]}")
+            time.sleep(8)
+    raise RuntimeError(f"chat failed after 3 attempts ({model}): {last_error}")
 
 
 _THINK_OPEN = "<" + "think" + ">"
@@ -76,36 +86,50 @@ def clean(raw: str) -> str:
 def main() -> None:
     rng = random.Random(246810)
     pool = [json.loads(line) for line in (PRIVATE / "polish_source_pool.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
-    rows: list[dict] = []
-    for index, source in enumerate(pool):
-        # Alternate both models across sources; the heavy list is reversed so
-        # each model also covers the other strength.
-        light_model = _STRENGTH_MODELS["light"][index % 2]
-        heavy_model = _STRENGTH_MODELS["heavy"][index % 2]
-        for strength in ("light", "heavy"):
-            model = light_model if strength == "light" else heavy_model
-            post = str(source["text"])
-            system = "You are a meticulous human copy editor. Output plain prose only, no commentary."
-            raw = chat(model, system, f"{PROMPTS[strength]}\n\nPOST:\n{post}")
-            text = clean(raw)
-            if word_count(text) < max(15, int(source["words"] * 0.4)):
-                retry = chat(model, system, f"{PROMPTS[strength]}\n\nPOST:\n{post}")
-                text = clean(retry)
-            rows.append(
-                {
-                    "id": f"{strength}-{index + 1:03d}",
-                    "label": 0,
-                    "category": "polished",
-                    "strength": strength,
-                    "model": model,
-                    "subreddit": source["subreddit"],
-                    "bucket": source["bucket"],
-                    "words": word_count(text),
-                    "source_post_id": source["id"],
-                    "text": text,
-                }
-            )
-            print(f"{strength}-{index + 1:03d} via {model}: {rows[-1]['words']}w")
+    out_path = PRIVATE / "polished_posts.jsonl"
+    resume = [
+        json.loads(line)
+        for line in out_path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ] if out_path.exists() else []
+    rows: list[dict] = list(resume)
+    done_keys = {(row["id"], row["strength"]) for row in resume}
+    if resume:
+        print(f"resuming: {len(resume)} rows already polished")
+    with out_path.open("a", encoding="utf-8") as handle:
+        for index, source in enumerate(pool):
+            # Alternate both models across sources; the heavy list is reversed so
+            # each model also covers the other strength.
+            light_model = _STRENGTH_MODELS["light"][index % 2]
+            heavy_model = _STRENGTH_MODELS["heavy"][index % 2]
+            for strength in ("light", "heavy"):
+                if (f"{strength}-{index + 1:03d}", strength) in done_keys:
+                    continue
+                model = light_model if strength == "light" else heavy_model
+                post = str(source["text"])
+                system = "You are a meticulous human copy editor. Output plain prose only, no commentary."
+                raw = chat(model, system, f"{PROMPTS[strength]}\n\nPOST:\n{post}", temperature=0.2 if strength == "light" else 0.3)
+                text = clean(raw)
+                if word_count(text) < max(15, int(source["words"] * 0.4)):
+                    retry = chat(model, system, f"{PROMPTS[strength]}\n\nPOST:\n{post}", temperature=0.2 if strength == "light" else 0.3)
+                    text = clean(retry)
+                rows.append(
+                    {
+                        "id": f"{strength}-{index + 1:03d}",
+                        "label": 0,
+                        "category": "polished",
+                        "strength": strength,
+                        "model": model,
+                        "subreddit": source["subreddit"],
+                        "bucket": source["bucket"],
+                        "words": word_count(text),
+                        "source_post_id": source["id"],
+                        "text": text,
+                    }
+                )
+                handle.write(json.dumps(rows[-1], ensure_ascii=False) + "\n")
+                handle.flush()
+                print(f"{strength}-{index + 1:03d} via {model}: {rows[-1]['words']}w")
 
     forbidden = build_forbidden_index(
         [ROOT / p for p in (
