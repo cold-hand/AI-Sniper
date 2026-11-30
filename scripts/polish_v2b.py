@@ -48,8 +48,7 @@ def main() -> None:
     blocked = used_source_ids() | hybrid_source_ids()
     pool = [r for r in humans if r["id"] not in blocked]
     pool.sort(key=lambda r: r["words"])
-    # hybrids take the shortest 36; polish takes the next 36
-    pool = pool[36:72]
+    pool = pool[:36]  # hybrids already took the 36 shortest; take the shortest of what remains
     print(f"polish pool: {len(pool)} rows")
 
     rows = load("polished_v2b.jsonl")
