@@ -84,7 +84,7 @@ def chat(model: str, system: str, user: str, temperature: float, timeout: float 
     return str(response.json()["message"]["content"])
 
 
-def build_prompt(rng: random.Random, subreddit: str, bucket: str) -> tuple[str, str]:
+def build_prompt(rng: random.Random, subreddit: str, bucket: str) -> tuple[str, str, str]:
     style = rng.choice(list(_STYLES))
     style_text = _STYLES[style]
     length_text = _WORD_RANGES[bucket]
