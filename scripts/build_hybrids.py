@@ -103,18 +103,26 @@ def splice(
             chosen.append(unit)
             used += words(unit)
 
+    # Distribute all chosen AI units over up to len(human_units)+1 slots; a slot
+    # may hold multiple consecutive AI units (an earlier version capped each slot
+    # at one unit, which structurally capped realized AI share on short posts).
     k = min(len(chosen), len(human_units) + 1)
     positions = sorted(rng.sample(range(len(human_units) + 1), k))
-    insertions = dict(zip(positions, chosen))
+    base, extra = divmod(len(chosen), k)
+    insertions: dict[int, list[str]] = {p: [] for p in positions}
+    chosen_iter = iter(chosen)
+    for order, position in enumerate(positions):
+        count = base + (1 if order < extra else 0)
+        for _ in range(count):
+            insertions[position].append(next(chosen_iter))
 
     labeled: list[tuple[str, int]] = []
     for index, unit in enumerate(human_units):
         if index in insertions:
-            labeled.append((insertions[index], 1))
+            labeled.extend((ai_unit, 1) for ai_unit in insertions[index])
         labeled.append((unit, 0))
-    for position in positions[len(human_units):]:
-        if position in insertions:
-            labeled.append((insertions[position], 1))
+    if len(human_units) in insertions:
+        labeled.extend((ai_unit, 1) for ai_unit in insertions[len(human_units)])
 
     ai_word_count = sum(words(unit) for unit, label in labeled if label == 1)
     all_word_count = sum(words(unit) for unit, _ in labeled) or 1
