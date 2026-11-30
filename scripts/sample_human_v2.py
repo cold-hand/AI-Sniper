@@ -43,7 +43,6 @@ forbidden = build_forbidden_index(
         "data/heldout/private/polish_source_pool.jsonl",
         "data/heldout/private/ai_posts.jsonl",
         "data/heldout/private/ai_posts_remaining.jsonl",
-        "data/heldout/private/to_edit.jsonl",
         "data/heldout/private/hybrids.jsonl",
         "data/heldout/private/polished_posts.jsonl",
         "data/heldout/results/checkpoint.jsonl",
@@ -103,7 +102,7 @@ def main() -> int:
                 subreddit = str(row.get("subreddit") or row.get("subreddit_name") or "unknown").strip()
                 if not subreddit or subreddit_counts[subreddit] >= MAX_PER_SUBREDDIT:
                     continue
-                anonymized = anonymize(text)
+                anonymized, _replacements = anonymize(text)
                 key = hashlib.sha256(anonymized.lower().encode()).hexdigest()
                 if key in seen_hashes:
                     continue

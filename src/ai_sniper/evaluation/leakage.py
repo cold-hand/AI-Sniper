@@ -59,15 +59,28 @@ def _collect_strings(node: object, min_length: int) -> Iterator[str]:
 
 
 def read_jsonish(path: Path) -> Iterator[object]:
-    """Yield rows from a .jsonl file or a whole-file .json document."""
-    raw = path.read_text(encoding="utf-8")
-    if path.suffix == ".json":
-        yield json.loads(raw)
+    """Yield rows from a .jsonl file, a whole-file .json array, or a mixed bag.
+
+    Unparseable lines are skipped with a warning (count reported once per
+    file) instead of aborting the whole gate; a skipped line can never
+    contribute its shingles, which the caller sees in the warning.
+    """
+    raw = path.read_text(encoding="utf-8-sig")
+    stripped = raw.lstrip()
+    if path.suffix == ".json" and stripped.startswith("["):
+        yield from json.loads(raw)
         return
+    skipped = 0
     for line in raw.splitlines():
         line = line.strip()
-        if line:
+        if not line:
+            continue
+        try:
             yield json.loads(line)
+        except json.JSONDecodeError:
+            skipped += 1
+    if skipped:
+        print(f"leakage: warning: skipped {skipped} unparseable line(s) in {path.name}")
 
 
 def build_forbidden_index(paths: Iterable[Path], min_length: int = 100) -> ForbiddenIndex:

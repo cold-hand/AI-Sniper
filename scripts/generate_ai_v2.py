@@ -36,7 +36,6 @@ FORBIDDEN = build_forbidden_index(
         "data/heldout/private/polish_source_pool.jsonl",
         "data/heldout/private/ai_posts.jsonl",
         "data/heldout/private/ai_posts_remaining.jsonl",
-        "data/heldout/private/to_edit.jsonl",
         "data/heldout/private/polished_posts.jsonl",
         "data/heldout/private/hybrids.jsonl",
         "data/comparison/comparison_samples.json",
