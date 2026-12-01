@@ -28,7 +28,7 @@ AI_LABEL_HINTS = ("fake", "ai", "chatgpt", "generated", "llm", "machine", "gpt")
 
 
 def load_rows():
-    rows = []
+    raw = []
     for line in HOLDOUT.read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
@@ -36,8 +36,13 @@ def load_rows():
         if not row.get("text"):
             units = row["sentence_units"]
             row["text"] = ("\n\n" if any("\n" in u for u in units) else " ").join(units)
-        rows.append(row)
-    return rows
+        raw.append(row)
+    # match the evaluator's iteration order: humans, polished, ai, then hybrids
+    humans = [r for r in raw if r["category"] == "human"]
+    polished = [r for r in raw if str(r["category"]).startswith("polished")]
+    ai = [r for r in raw if r["category"] == "ai"]
+    hybrids = [r for r in raw if str(r["category"]) == "hybrid"]
+    return humans + polished + ai + hybrids
 
 
 def pick_ai_index(id2label: dict[int, str]) -> int:
@@ -73,14 +78,15 @@ def main() -> None:
     rows = load_rows()
     print(f"holdout rows: {len(rows)}")
     y = [1 if r["label"] == 1 else 0 for r in rows]
-    our = {}
-    ckpt = DATA / "results_v2_1" / "checkpoint.jsonl"
-    if ckpt.exists():
-        for line in ckpt.read_text(encoding="utf-8").splitlines():
-            if line.strip():
-                d = json.loads(line)
-                if "ai_likelihood" in d:
-                    our[d["id"]] = d["ai_likelihood"]
+    ckpt_path = DATA / "results_v2_1" / "checkpoint.jsonl"
+    if ckpt_path.exists():
+        ck_rows = [json.loads(l) for l in ckpt_path.read_text(encoding="utf-8").splitlines() if l.strip()]
+        # ids collide across generator files (see FROZEN_V2_1); align by row ORDER,
+        # which is deterministic (both iterate holdout_v2_1.jsonl in the same sequence)
+        our_scores = [ck["ai_likelihood"] for ck in ck_rows]
+        our_auc = auc(y, our_scores) if len(our_scores) == len(rows) else float("nan")
+    else:
+        our_auc = float("nan")
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     table = []
@@ -112,8 +118,6 @@ def main() -> None:
         del model
         if device == "cuda":
             torch.cuda.empty_cache()
-
-    our_auc = auc(y, [our[r["id"]] for r in rows]) if len(our) == len(rows) else float("nan")
 
     lines = ["# External detector comparison on frozen v2.1 holdout (287 rows)",
              "",
