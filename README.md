@@ -5,6 +5,12 @@ detector from *Spotting LLMs With Binoculars: Zero-Shot Detection of
 Machine-Generated Text* (arXiv:2401.12070, ICML 2024), served end-to-end on
 Ollama.
 
+**Status (2026-11-30):** the recalibrated **v2 weights** are the recommended build
+(see [Recalibration v2 / v2.1](#recalibration-2026-11-30)). They fix the 2024-era
+distribution mismatch quantified by the frozen v1 evaluation. The repo default
+config paths still point at the v1 weights for backward compatibility; run v2 via
+the `*_V2` env vars shown in that section.
+
 ## Layer 1 methods
 
 Each method is a class implementing the domain interface
@@ -79,7 +85,7 @@ persisted to `--matrix` (default `data/calibration_matrix.jsonl`) so follow-up
 refits are instant (`--load-matrix`, `refit_weights.py`). Fold count auto-clamps
 to per-class counts.
 
-**Current dataset (300 samples, 150/150):** human = 104 Project Gutenberg
+**Current dataset (v1, 300 samples, 150/150):** human = 104 Project Gutenberg
 passages (24 books) + 46 English-Wikipedia revisions from 2017-12-31 (provenance
 `url`/`revision_ts` per row); AI = 143 fresh generations across qwen2.5-3b-instruct,
 llama3.2-3b, glm-5.3-flash:cloud and kimi-k3:cloud (26 prompt genres) + 7 verified
@@ -87,7 +93,7 @@ anchors. Raw rows with provenance/prompt live in `data/corpus/`. Build scripts:
 `scripts/build_human_samples.py`, `scripts/build_ai_samples.py`,
 `scripts/assemble_calibration.py`, `scripts/audit_corpus.py`.
 
-**Live fit v6** (judge dropped from the *fit* - see below): accuracy 0.9733
+**Live fit v6 (v1-era)** (judge dropped from the *fit* - see below): accuracy 0.9733
 in-sample = 5-fold CV, ROC-AUC 0.994, FPR 0.0. Weights: bias −7.81;
 cross_perplexity +1.38, desklib +1.37, perplexity +1.01, stylometry +0.33,
 binoculars −0.16. Known limit: the human class covers formal/archaic registers
@@ -95,7 +101,7 @@ binoculars −0.16. Known limit: the human class covers formal/archaic registers
 (≈60% "uncertain"); adding a modern casual human register is the highest-value
 dataset follow-up.
 
-### Detector comparison, in-sample (10 calibration-corpus samples vs ZeroGPT + Sapling)
+### Detector comparison, in-sample, v1-era (10 calibration-corpus samples vs ZeroGPT + Sapling)
 
 Ten samples from the calibration corpus (5 AI: one per generator family + one
 extra; 5 human: Gutenberg fiction/science + pre-2018 Wikipedia) scored through
@@ -236,7 +242,7 @@ Layer-4 re-score through the policy document model (live, 2026-11-14; same
   models) = 0 allowed; fully AI and AI-lightly-edited = 1 not allowed; 50/50
   hybrids excluded (ambiguous under the rule).
 
-### Calibration results (training data)
+### Calibration results (v1 training data; superseded by the v2 fits below)
 
 - Layer-4 data: 344 rows (150 human + 150 AI corpus + 15 provenance hybrids +
   12 light / 12 heavy AI-polish across 4 models + 12 AI-lightly-edited).
@@ -456,7 +462,7 @@ constructor injection everywhere; the composition root is
 Ollama is exercised through fakes (recorded HTTP transport), live models are
 only exercised by `scripts/smoke_layer1.py`.
 
-### Frozen held-out evaluation (2026-11-15, single run, no tuning)
+### Frozen held-out evaluation (v1, 2026-11-15, single run, no tuning)
 
 Dataset: 505 fresh documents built after a freeze (commit `9b1405ee`, weights/config SHAs
 verified before scoring). Human side: 150 pre-2022 Reddit posts (Webis-TLDR-17, CC BY 4.0,
@@ -495,4 +501,116 @@ check, and re-fitting before any deployment claim.
 Scope: Reddit-style short/medium posts only; no poetry, essays, or non-English text.
 Caveats: hybrids are splice-constructed (register artifacts); subreddit category coverage is
 thin outside common subs; third-party detectors untested (no keys); human corpus predates the
-current internet era (2022 cutoff) by design.
+current internet era (2022 cutoff) by design. The 0.723 AUC / 15.3% recall above is the number
+this recalibration existed to fix.
+
+## Recalibration 2026-11-30
+
+### Why
+
+The v1 freeze exposed what the in-sample calibration could not: AI-text generators moved on.
+The 2024-era corpus (qwen2.5 / llama3.2 / glm / kimi-k3) under-represented minimax-m3.1-flash,
+deepseek-v4-pro and kimi-k2.7-code, so the fitted stack memorized stale artifacts
+(binoculars learned the wrong sign: standalone AUC 0.34 on 2026 AI; desklib carried everything,
+about right at ~0.82). Judge verdicts were noise on this distribution. The fix was refit, not
+retuning: fresh data, fresh fits, new freeze, fresh untouched holdout.
+
+### Data (all leakage-gated against every sealed corpus)
+
+- Fresh humans: 280 Webis-TLDR-17 posts via fresh seed (169 subreddits; 25-3000 words) ->
+  180 train / 100 holdout. Disjoint from v1 sampling by construction (different seed, disjoint id space).
+- Fresh AI: 360 generations (120 per model, seeds 3101/4202/5303; minimax-m3.1-flash,
+  deepseek-v4-pro, kimi-k2.7-code) — 270 train (90/model) / 90 holdout. Never generated with
+  any generator present in calibration.
+- Fresh polish: 60 light/heavy rewrites of fresh humans (36 train / 24 holdout), plus 37 more
+  for the v2.1 holdout (16 of them heavy).
+- Fresh splice hybrids: 72 training hybrids (layer-4 provenance: 3+ donors, share targets 0.25/0.50/0.75,
+  realized mean 56%, 32 with doc-label 1) + 36 holdout-only hybrids (0.35/0.60/0.85 targets,
+  realized mean 62%, 12 with doc-label 1). Per-sentence provenance retained.
+- v1 calibration corpus was RETAINED in training (mixed-era fit is intentional: it keeps old
+  generator families in view). The v1 frozen holdout was NEVER read by any fit.
+
+### Fit results (train only; no holdout contact)
+
+| fit | result |
+|---|---|
+| ensemble v2 (judge excluded) | CV 0.955 AUC, 0.868 acc; weights: cross_ppl +2.59, desklib +0.90, binoculars −0.86, stylometry −0.80, perplexity −0.32 |
+| segment calibrator v2 (180w unchanged) | bias −0.218, desklib_logit +0.596 (v1 was bias -0.63/weight +0.82) |
+| document model v2 (200-row stratified, judge kept) | CV 0.944 AUC, 0.910 acc; judge specificity +2.59 dominant; binoculars +0.56; window p90 +0.38 / std +0.39; share −0.006 |
+| train_mix.jsonl | 786 rows (300 v1 + 180 humans + 270 AI + 36 polished) |
+
+### Frozen v2 evaluation (2026-11-30, one run, holdout never fitted)
+
+`data/calibration_v2/holdout_v2.jsonl`, 214 rows; freeze `data/calibration_v2/FROZEN_V2.json`
+(weights = `config/*_v2.json`, commit 338c140); results in
+`data/calibration_v2/results/summary.md`.
+
+| metric | v2 |
+|---|---|
+| ROC-AUC | **0.842** |
+| Detection, fully-AI | **34.4% [25.4, 44.7]** |
+| FPR humans | 1.0% [0.2, 5.4] (n=100) |
+| FPR polished light | 0.0% (n=12) |
+| FPR polished heavy | 16.7% (n=12) |
+| hybrids | not in this holdout (added in v2.1) |
+
+### Frozen v2.1 evaluation (2026-11-30, one run, same weights, extended holdout)
+
+Same weights (commit 338c140), extended holdout `holdout_v2_1.jsonl` (287 rows = v2 holdout +
+37 more polished + 36 holdout-only splice hybrids; `FROZEN_V2_1.json`); results in
+`data/calibration_v2/results_v2_1/summary.md`.
+
+| metric | v2.1 |
+|---|---|
+| ROC-AUC | **0.817** |
+| Detection, fully-AI | 32.2% [23.5, 42.4] |
+| FPR humans | 1.0% [0.2, 5.4] |
+| FPR polished light | 3.3% [0.6, 16.7] (n=30) |
+| FPR polished heavy | **16.1% [7.1, 32.6] (n=31) - real, not sampling noise** |
+| Detection, hybrids (doc-label 1) | **8.3% [1.5, 35.4]** |
+| Hybrid share MAE / segment accuracy | 55 pts / 47.5% |
+
+Honest read: recall roughly doubled over v1 at the same human FPR, but (a) heavy-polished
+human prose fools everything currently in the stack (~1 in 6 flagged), and (b) the document
+model does NOT localize AI spans in short posts (segment accuracy ~chance) — the windowed
+share estimate is not trustworthy as evidence, only as a coarse signal. Next levers are a
+bigger heavy-polish training slice and sentence-level supervision, not threshold tweaks.
+
+### External detectors (same 287 rows, same labels)
+
+| detector | ROC-AUC | FPR @0.5 | TPR @0.5 |
+|---|---|---|---|
+| **AI-Sniper v2** | **0.817** | (policy-gated) | recall 32-34% at policy |
+| Hello-SimpleAI/chatgpt-detector-roberta | 0.683 | 2.2% | 1.0% |
+| fakespot-ai/roberta-base-ai-text-detection-v1 | 0.677 | 14.1% | 33.3% |
+| openai-community/roberta-base-openai-detector | 0.478 | 5.4% | 2.0% |
+
+(All three open baselines are 2023-era; details and per-row scores in
+`data/calibration_v2/results_v2_1/external_comparison.md`.) ZeroGPT/Sapling remain untested at
+scale - `ZEROGPT_API_KEY` absent. A 20-item manual spot-check pack exists at
+`data/calibration_v2/zerogpt_pack/` (AI 5 / hybrids 5 / humans 5 / heavy-polish 5); verdicts
+recorded there: ZeroGPT caught 9/10 AI-ish texts, 5/5 raw humans clean, but flagged 3/5
+heavy-polished humans. Not a calibrated measurement; directional only.
+
+### Running the v2 weights
+
+Default `config/*.json` remain the v1 weights for backwards compatibility. v2 is opt-in via env:
+
+```bash
+HF_CACHE_DIR=D:/hf-cache HF_HOME=D:/hf-home DEVICE=cuda LOAD_IN_4BIT=true \
+HF_HUB_DISABLE_SYMLINKS_WARNING=1 ENABLE_LLM_JUDGE=true \
+ENSEMBLE_WEIGHTS_PATH=config/ensemble_weights_v2.json \
+SEGMENT_CALIBRATION_PATH=config/segment_calibration_v2.json \
+DOCUMENT_WEIGHTS_PATH=config/document_weights_v2.json \
+.venv/Scripts/python.exe -m uvicorn --app-dir src ai_sniper.main:app --host 127.0.0.1 --port 8756
+```
+
+(The v1 reference instance keeps running on 8755. Judge must stay ENABLED for v2: the document
+model was fitted with `llm_judge_specificity` as a feature.)
+
+### Known rough edges
+
+- Hybrid/AI-id collision across generator files (cosmetic only; see FROZEN_V2 known_issues).
+- Calibration corpora skew Reddit-casual; poetry, email, news, academic prose are out of scope.
+- `README` historical sections above (v1-era in-sample numbers) are kept for provenance; the
+  numbers that describe current behavior are in this section.
