@@ -605,8 +605,49 @@ DOCUMENT_WEIGHTS_PATH=config/document_weights_v2.json \
 .venv/Scripts/python.exe -m uvicorn --app-dir src ai_sniper.main:app --host 127.0.0.1 --port 8756
 ```
 
-(The v1 reference instance keeps running on 8755. Judge must stay ENABLED for v2: the document
-model was fitted with `llm_judge_specificity` as a feature.)
+The v1 reference instance keeps running on 8755. Judge must stay ENABLED for v2: the document
+model was fitted with `llm_judge_specificity` as a feature. Historical note: the lines above
+claimed the default `config/*.json` still hold v1 weights — that is no longer true: the default
+files were overwritten by a post-v2 recalibration lineage and are what 8755 has been serving
+(recorded in `data/calibration_v3/FROZEN_V3.json` weights_sha256, served document weights
+sha256 73a9d3f9…). The v2 artifacts remain opt-in via the env vars above.
+
+### Register study + v3 recalibration (2026-12-05, cutover pending decision)
+
+The served model confidently read two hand-verified AI texts as human ( literary sci-fi
+passage and an Opus 5.5 reddit-confessional post: 0.0004% / 0.0022% ) while every
+open-weights external detector missed them too (roberta-openai 0/0%, chatgpt-detector 3.4%/1.1%,
+fakespot 2.4%/41.2%); ZeroGPT (manual pack) flagged both. Controlled register study
+(`scripts/build_register_probe.py`, frozen results in `data/corpus/ai_registers_v3_scored.jsonl`):
+112 long-form AI pieces (literary fiction + reddit-confessional) from every live generator
+showed qwen-family rows caught 16/16 (self-detection: our binoculars/perplexity backbone is
+qwen-calibrated) while 2026 cloud models sat inside the human cloud on window logits —
+desklib AUC 0.86 with heavily overlapping tails.
+
+v3 recalibration (full re-score of a 648-row layer-4 corpus under one consistent 4-bit
+container; corpus `data/calibration_v3/layer4_v3.jsonl`, fit report: accuracy 0.852 / roc_auc
+0.930 / cv_auc 0.890, weights in `config/document_weights_v3_candidate.json`), frozen BEFORE
+the held-out run (`data/calibration_v3/FROZEN_V3.json`, commit b379128) and evaluated ONCE
+(`scripts/eval_v3.py`, checkpoint-guarded):
+
+| metric | v2-era served | v3 candidate |
+|---|---|---|
+| v2.1-holdout ROC-AUC (regression block) | 0.817 | 0.863 |
+| v2.1 AI recall @65 | 32.2% | 66.7% (all non-qwen models) |
+| fresh literary-AI recall @65 | ~0 | 65% (minimax 4/4, deepseek 3/4, kimi 3/4) |
+| fresh reddit-AI recall @65 | ~0 | 20-25% (most of the register still conceded) |
+| v2.1 human FPR @65 | 1.0% | 12.4% [8.4, 18.0] |
+| fresh long-human FPR @65 | — | 11.7% [5.8, 22.2] |
+| review-policy flag FPR (likelihood>65 AND share>=70) | ~1% | 2.7% / 1.7% fresh — the share gate hides humans, but the VERDICT band is likelihood-only and still misreads them |
+
+Honest reading: v3 doubles AI catch on the classic mix and rescues the literary register
+(via binoculars + judge-specificity leaning on the razor; window-logit_std collapsed to ~0
+once long-register humans were added), at the cost of ~12% user-visible human
+mis-verdicts (the v3 fit crosses them; several humans read 66-82% with window logits deep
+in the human cloud). The reddit-confessional register stays desklib-invisible. Cutover is
+pending a product decision (recall-first vs FPR-first); until then 8755 serves the
+pre-v3 build. ZeroGPT official-API as an added feature is the planned v4 lever for the
+reddit register (provider shipped: `ZERO_GPT_ENABLED` + `ZERO_GPT_API_KEY`, offline-tested).
 
 ### Known rough edges
 
