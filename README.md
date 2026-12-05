@@ -5,11 +5,13 @@ detector from *Spotting LLMs With Binoculars: Zero-Shot Detection of
 Machine-Generated Text* (arXiv:2401.12070, ICML 2024), served end-to-end on
 Ollama.
 
-**Status (2026-11-30):** the recalibrated **v2 weights** are the recommended build
-(see [Recalibration v2 / v2.1](#recalibration-2026-11-30)). They fix the 2024-era
-distribution mismatch quantified by the frozen v1 evaluation. The repo default
-config paths still point at the v1 weights for backward compatibility; run v2 via
-the `*_V2` env vars shown in that section.
+**Status (2026-12-05):** the **v3 register-recalibrated weights** are the served build on
+8755 (see [Register study + v3 recalibration](#register-study--v3-recalibration-2026-12-05-cut-over-same-day)).
+They catch 2026-era literary/reddit-confessional AI the v2-era razor passed as human
+(2x AI recall on the classic holdout; ~12% verdict-level human FPR is the traded cost).
+The v2 opt-in run instructions and `*_V2` env vars in the v2 section below remain valid
+if you need the old FPR-first behavior; the pre-v3 weights are archived at
+`data/calibration_v3/document_weights_superseded_20261205.json`.
 
 ## Layer 1 methods
 
@@ -606,13 +608,13 @@ DOCUMENT_WEIGHTS_PATH=config/document_weights_v2.json \
 ```
 
 The v1 reference instance keeps running on 8755. Judge must stay ENABLED for v2: the document
-model was fitted with `llm_judge_specificity` as a feature. Historical note: the lines above
-claimed the default `config/*.json` still hold v1 weights — that is no longer true: the default
-files were overwritten by a post-v2 recalibration lineage and are what 8755 has been serving
-(recorded in `data/calibration_v3/FROZEN_V3.json` weights_sha256, served document weights
-sha256 73a9d3f9…). The v2 artifacts remain opt-in via the env vars above.
+model was fitted with `llm_judge_specificity` as a feature. Historical note: the default
+`config/*.json` no longer hold v1 weights — they carry the recalibration lineage that
+8755 serves (post-v2 until 2026-12-05, sha 73a9d3f9…, then v3, sha cba5be4c…); every step's
+hashes are recorded in `data/calibration_v3/FROZEN_V3.json` and the superseded files are
+archived under `data/calibration_v3/`. The v2 artifacts remain opt-in via the env vars above.
 
-### Register study + v3 recalibration (2026-12-05, cutover pending decision)
+### Register study + v3 recalibration (2026-12-05, cut over same day)
 
 The served model confidently read two hand-verified AI texts as human ( literary sci-fi
 passage and an Opus 5.5 reddit-confessional post: 0.0004% / 0.0022% ) while every
@@ -644,10 +646,16 @@ Honest reading: v3 doubles AI catch on the classic mix and rescues the literary 
 (via binoculars + judge-specificity leaning on the razor; window-logit_std collapsed to ~0
 once long-register humans were added), at the cost of ~12% user-visible human
 mis-verdicts (the v3 fit crosses them; several humans read 66-82% with window logits deep
-in the human cloud). The reddit-confessional register stays desklib-invisible. Cutover is
-pending a product decision (recall-first vs FPR-first); until then 8755 serves the
-pre-v3 build. ZeroGPT official-API as an added feature is the planned v4 lever for the
+in the human cloud). The reddit-confessional register stays desklib-invisible. ZeroGPT official-API as an added feature is the planned v4 lever for the
 reddit register (provider shipped: `ZERO_GPT_ENABLED` + `ZERO_GPT_API_KEY`, offline-tested).
+
+**CUTOVER (2026-12-05):** v3 is now the served build. `config/document_weights.json` carries the
+v3 weights (sha cba5be4c…, identical to `config/document_weights_v3_candidate.json`); the
+superseded pre-v3 file is kept at
+`data/calibration_v3/document_weights_superseded_20261205.json`. Live-verified on 8755:
+Meridian passage 0.0004% -> 81.1% likely, Opus post 0.0022% -> 88.8% likely. The v2-era
+behavior remains reproducible by serving
+`data/calibration_v3/document_weights_superseded_20261205.json` via `DOCUMENT_WEIGHTS_PATH`.
 
 ### Known rough edges
 
