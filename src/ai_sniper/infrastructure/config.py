@@ -72,6 +72,10 @@ class Settings:
     ensemble_weights_path: str = "config/ensemble_weights.json"
     enable_llm_judge: bool = True
     ollama_judge_model: str = "qwen2.5:3b-instruct"
+    enable_zerogpt: bool = False
+    zerogpt_api_key: str | None = None
+    zerogpt_url: str = "https://api.zerogpt.com"
+    zerogpt_timeout_s: float = 30.0
     window_words: int = 120
     window_stride_words: int = 60
     share_review_threshold: float = 70.0
@@ -112,6 +116,10 @@ class Settings:
             ensemble_weights_path=env.get("ENSEMBLE_WEIGHTS_PATH", "config/ensemble_weights.json"),
             enable_llm_judge=_env_flag("ENABLE_LLM_JUDGE", default=True),
             ollama_judge_model=env.get("OLLAMA_JUDGE_MODEL", "qwen2.5:3b-instruct"),
+            enable_zerogpt=_env_flag("ZERO_GPT_ENABLED"),
+            zerogpt_api_key=env.get("ZERO_GPT_API_KEY") or None,
+            zerogpt_url=env.get("ZERO_GPT_URL", "https://api.zerogpt.com"),
+            zerogpt_timeout_s=max(1.0, float(env.get("ZERO_GPT_TIMEOUT_S", "30"))),
             window_words=window_words,
             window_stride_words=window_stride,
             share_review_threshold=max(0.0, min(100.0, float(env.get("SHARE_REVIEW_THRESHOLD", "70.0")))),

@@ -57,6 +57,7 @@ class Container:
         desklib_model_factory: Callable[[Settings, str], object] | None = None,
         desklib_tokenizer_factory: Callable[[Settings], object] | None = None,
         judge_client_factory: Callable[[Settings], object] | None = None,
+        zerogpt_client_factory: Callable[[Settings], object] | None = None,
         ensemble_loader: Callable[[Settings], EnsembleWeights] | None = None,
     ) -> None:
         self._settings = settings
@@ -67,6 +68,7 @@ class Container:
         self._desklib_model_factory = desklib_model_factory or self._default_desklib_model_factory
         self._desklib_tokenizer_factory = desklib_tokenizer_factory or self._default_desklib_tokenizer_factory
         self._judge_client_factory = judge_client_factory or self._default_judge_client_factory
+        self._zerogpt_client_factory = zerogpt_client_factory or self._default_zerogpt_client_factory
         self._ensemble_loader = ensemble_loader or self._default_ensemble_loader
         self._client: object | None = None
         self._observer: object | None = None
@@ -167,6 +169,20 @@ class Container:
                     ),
                 )
             )
+        if self._settings.enable_zerogpt:
+            # External API detector, opt-in: scoring through it sends the
+            # submitted text to a third party, so it never registers just
+            # because a key exists - the enable flag must be explicit.
+            if not self._settings.zerogpt_api_key:
+                raise ValueError(
+                    "ZERO_GPT_ENABLED=true but ZERO_GPT_API_KEY is not set; "
+                    "either set the key or remove ZERO_GPT_ENABLED"
+                )
+            from .layer3 import ZeroGptClient, ZeroGptInspector  # lazy: httpx stack
+
+            methods.append(
+                ("zerogpt", ZeroGptInspector(client=self._zerogpt_client_factory(self._settings)))
+            )
         self._observer = observer
         self._performer = performer
         self._tokenizer = tokenizer
@@ -179,6 +195,10 @@ class Container:
                 # Judge deliberately disabled - exclude it from the fit rather
                 # than failing the build; all other unknown features are
                 # configuration errors.
+                continue
+            if name == "zerogpt" and not self._settings.enable_zerogpt:
+                # ZeroGPT deliberately disabled/keyless - same policy as the
+                # judge: omit from the fit, never fail the build.
                 continue
             try:
                 ensemble_methods[name] = self._registry.get(name)
@@ -223,7 +243,7 @@ class Container:
                 normalizer=normalize_to_ascii_punctuation,
             )
             document_methods: dict[str, DetectionMethod] = {}
-            for name in ("binoculars", "stylometry", "llm_judge"):
+            for name in ("binoculars", "stylometry", "llm_judge", "zerogpt"):
                 try:
                     document_methods[name] = self._registry.get(name)
                 except UnknownMethodError:
@@ -373,4 +393,14 @@ class Container:
             base_url=settings.ollama_base_url,
             keep_alive=settings.keep_alive,
             timeout_s=settings.request_timeout_s,
+        )
+
+    @staticmethod
+    def _default_zerogpt_client_factory(settings: Settings) -> object:
+        from .layer3 import ZeroGptClient
+
+        return ZeroGptClient(
+            api_key=settings.zerogpt_api_key or "",
+            base_url=settings.zerogpt_url,
+            timeout_s=settings.zerogpt_timeout_s,
         )
