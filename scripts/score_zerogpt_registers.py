@@ -38,8 +38,11 @@ for line in (ROOT / "data/corpus/human_registers_v3.jsonl").open(encoding="utf-8
 done: set[str] = set()
 if OUT.exists():
     for line in OUT.open(encoding="utf-8"):
-        if line.strip():
-            done.add(json.loads(line)["id"])
+        if not line.strip():
+            continue
+        rec = json.loads(line)
+        if rec.get("zerogpt") is not None:
+            done.add(rec["id"])
 pending = [r for r in rows if r["id"] not in done]
 print(f"zerogpt register scoring: {len(rows)} rows total, {len(pending)} pending", flush=True)
 
