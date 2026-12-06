@@ -47,7 +47,22 @@ def test_detect_sends_api_key_and_text_body():
     assert client.detect("hello world") == ok_body()
     assert seen["path"] == DETECT_PATH
     assert seen["key"] == "k-test"
-    assert seen["body"] == {"text": "hello world"}
+    assert seen["body"] == {"input_text": "hello world"}
+
+
+def test_inspector_refuses_empty_parse_as_score():
+    """Schema-drift guard: a 200 with no ingested text must not read as 0% human."""
+
+    class StubClient:
+        def detect(self, text: str) -> dict:
+            return {
+                "success": True,
+                "data": {"fakePercentage": 0.0, "textWords": 0, "input_text": "", "isHuman": 75},
+            }
+
+    inspector = ZeroGptInspector(client=StubClient())
+    with pytest.raises(ZeroGptResponseError, match="EMPTY text"):
+        inspector.inspect("The signal arrived on the four hundred and twelfth day.")
 
 
 def test_client_requires_api_key():

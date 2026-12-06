@@ -29,7 +29,6 @@ SCORE_MAX = 100.0
 
 _API_KEY_HEADER = "ApiKey"
 
-
 class ZeroGptError(RuntimeError):
     """Base error for the external ZeroGPT detector layer."""
 
@@ -69,7 +68,11 @@ class ZeroGptClient:
 
     def detect(self, text: str) -> dict[str, Any]:
         """One detection call; returns the parsed response body."""
-        payload = {"text": text}
+        # The upstream field is `input_text` (validated 2026-12-05 against the
+        # live API): a JSON body with any other field name returns HTTP 200
+        # with data.textWords==0 and a silent fakePercentage=0.0 - which must
+        # never masquerade as a score, hence the misparse guard in inspect().
+        payload = {"input_text": text}
         failure: Exception | None = None
         for _ in range(self._attempts):
             try:
@@ -136,6 +139,13 @@ class ZeroGptInspector(DetectionMethod):
         if isinstance(raw, bool) or not isinstance(raw, (int, float)):
             raise ZeroGptResponseError(
                 f"ZeroGPT response missing numeric 'fakePercentage': {str(body)[:120]!r}"
+            )
+        if float(raw) == 0.0 and data.get("textWords") == 0 and not data.get("input_text"):
+            # The API accepted the request but ingested nothing (schema drift
+            # or transport mangling). A genuine 0% verdict reports word counts.
+            raise ZeroGptResponseError(
+                "ZeroGPT parsed the request as EMPTY text (textWords=0) - "
+                "request/body schema mismatch; refusing to read this as 0% human"
             )
         return min(max(float(raw), 0.0), SCORE_MAX)
 
