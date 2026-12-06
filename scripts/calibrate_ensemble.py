@@ -45,6 +45,25 @@ DOCUMENT_FEATURES = [
     "llm_judge",
     "llm_judge_specificity",
 ]
+DOCUMENT_FEATURES_V4 = DOCUMENT_FEATURES + ["zerogpt"]
+
+
+def load_zerogpt_scores(path: Path) -> dict[str, float]:
+    """ZeroGPT feature vectors keyed by `zl4-<layer4 row id>` (or any prefix).
+
+    Tolerates later duplicate rows for the same id: the latest scored record
+    wins, error-only duplicates lose to any earlier scored one."""
+    scores: dict[str, float] = {}
+    for line in path.open(encoding="utf-8"):
+        if not line.strip():
+            continue
+        rec = json.loads(line)
+        if rec.get("zerogpt") is None:
+            continue
+        scores[rec["id"]] = float(rec["zerogpt"])  # last scored record wins
+    if not scores:
+        raise CalibrationError(f"no scored zerogpt rows in {path}")
+    return scores
 
 
 def document_fit(args, layer4_path: Path, output_path: Path) -> int:
@@ -75,6 +94,13 @@ def document_fit(args, layer4_path: Path, output_path: Path) -> int:
     selection = stratified_subset(labeled, args.max_rows)
     print(f"training rows: {len(selection)} of {len(labeled)} (stratified cap {args.max_rows or 'none'})", flush=True)
 
+    zg_scores: dict[str, float] | None = None
+    feature_names = DOCUMENT_FEATURES
+    if getattr(args, "zerogpt_scores", None):
+        zg_scores = load_zerogpt_scores(Path(args.zerogpt_scores))
+        feature_names = DOCUMENT_FEATURES_V4
+        print(f"zerogpt feature: {len(zg_scores)} pre-scored rows joined by id", flush=True)
+
     windowed = WindowedDesklibMethod(
         tokenizer=desklib_tokenizer,
         model=desklib_torch,
@@ -96,6 +122,12 @@ def document_fit(args, layer4_path: Path, output_path: Path) -> int:
     for row in selection:
         document = windowed.inspect_document(row["text"])
         feats = document.document_features()
+        if zg_scores is not None:
+            key = f"zl4-{row['id']}"
+            if key not in zg_scores:
+                print(f"  {row['id']}: no zerogpt score, skipped", flush=True)
+                continue
+            feats["zerogpt"] = zg_scores[key]
         for name in ("binoculars", "stylometry"):
             if name in methods:
                 try:
@@ -108,7 +140,7 @@ def document_fit(args, layer4_path: Path, output_path: Path) -> int:
                 feats["llm_judge"], feats["llm_judge_specificity"] = score, specificity
             except Exception as error:  # noqa: BLE001
                 print(f"  {row['id']}: judge failed ({str(error)[:40]}), omitted", flush=True)
-        vector = [feats.get(name) for name in DOCUMENT_FEATURES]
+        vector = [feats.get(name) for name in feature_names]
         if any(value is None for value in vector):
             print(f"  {row['id']}: incomplete feature vector, skipped", flush=True)
             continue
@@ -120,10 +152,10 @@ def document_fit(args, layer4_path: Path, output_path: Path) -> int:
             flush=True,
         )
     Path("data/document_training_matrix.jsonl").write_text(
-        "".join(json.dumps({"label": label, "features": dict(zip(DOCUMENT_FEATURES, row))}) + "\n" for label, row in zip(labels, matrix)),
+        "".join(json.dumps({"label": label, "features": dict(zip(feature_names, row))}) + "\n" for label, row in zip(labels, matrix)),
         encoding="utf-8",
     )
-    report = fit_from_matrix(matrix, labels, DOCUMENT_FEATURES)
+    report = fit_from_matrix(matrix, labels, feature_names)
     write_ensemble_weights(report, str(output_path))
 
     print("\n=== document fit report ===", flush=True)
@@ -186,6 +218,12 @@ def main(argv: list[str] | None = None) -> int:
         "policy-labeled data/calibration_layer4.jsonl rows -> config/document_weights.json",
     )
     parser.add_argument("--layer4-data", default="data/calibration_layer4.jsonl", help="policy-labeled rows for --document")
+    parser.add_argument(
+        "--zerogpt-scores",
+        default=None,
+        help="JSONL of pre-scored ZeroGPT features (data/calibration_v3/zerogpt_v4_scores.jsonl) "
+        "to add a 9th document feature joined by id (`zl4-<row id>`); omit for the 8-feature v2/v3 fit",
+    )
     parser.add_argument("--max-rows", type=int, default=140, help="stratified cap on judge-costly rows for --document (0 = all)")
     args = parser.parse_args(argv)
 
