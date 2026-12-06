@@ -695,6 +695,13 @@ does not depend on the server.
 
 ### Known rough edges
 
+- External spot-checks via the manual lane (2026-12-05, Erica, real-world free-tier
+  generators, ~300+ word samples): ChatGPT free 93%, Gemini 97%, Claude Opus 5.5 88.8%,
+  Claude Sonnet 5.5 99% - all caught by the served v3 stack. A shorter Sonnet sample read
+  6.7%: sub-300-word inputs under-sample the window/judge features (see judge 200-word
+  minimum below) - length is part of the contract, not a bug. Known open classes remain:
+  unseen-generator creative/roleplay prose (e.g. nemotron 3.5 AITA: 29.8% served vs
+  ZeroGPT 100 in the manual lane) and register reddit-confessional AI (~20-25% recall).
 - Hybrid/AI-id collision across generator files (cosmetic only; see FROZEN_V2 known_issues).
 - Calibration corpora skew Reddit-casual; poetry, email, news, academic prose are out of scope.
 - `README` historical sections above (v1-era in-sample numbers) are kept for provenance; the
