@@ -121,6 +121,7 @@ inspector = ZeroGptInspector(
 )
 
 budget_exceeded = False
+failure_streak = 0
 written = 0
 with OUT.open("a", encoding="utf-8") as handle:
     for r in carry:  # write carried rows once
@@ -141,8 +142,15 @@ with OUT.open("a", encoding="utf-8") as handle:
         except ZeroGptError as error:
             text = str(error)
             record = {"id": row["id"], "label": row["label"], "subtype": row["subtype"], "source": row["source"], "words": words, "zerogpt": None, "error": text[:200]}
-            if "rate" in text.lower() or "quota" in text.lower():
-                budget_exceeded = True
+            if ("credit" in text.lower() or "quota" in text.lower() or "rate" in text.lower()
+                    or "not enough" in text.lower()):
+                budget_exceeded = True  # billing/throttle state - stop the WHOLE pass
+            else:
+                failure_streak += 1
+                if failure_streak >= 20:
+                    budget_exceeded = True  # unknown degradation - stop instead of hammering
+            if budget_exceeded:
+                break
         except Exception as error:  # noqa: BLE001
             record = {"id": row["id"], "label": row["label"], "subtype": row["subtype"], "source": row["source"], "words": words, "zerogpt": None, "error": str(error)[:200]}
         handle.write(json.dumps(record, ensure_ascii=False) + "\n")
