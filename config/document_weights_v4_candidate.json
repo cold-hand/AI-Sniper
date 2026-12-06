@@ -1,0 +1,25 @@
+{
+  "feature_order": [
+    "window_logit_mean",
+    "window_logit_p90",
+    "window_logit_std",
+    "estimated_ai_share",
+    "binoculars",
+    "stylometry",
+    "llm_judge",
+    "llm_judge_specificity",
+    "zerogpt"
+  ],
+  "bias": -3.4392955164523076,
+  "weights": {
+    "window_logit_mean": 0.2761744267104188,
+    "window_logit_p90": -0.04464406979126792,
+    "window_logit_std": -0.17650747374705586,
+    "estimated_ai_share": -0.0015549241012134977,
+    "binoculars": 0.5129876964972108,
+    "stylometry": -0.9826947983646872,
+    "llm_judge": -0.7241954997070822,
+    "llm_judge_specificity": 2.106056914168988,
+    "zerogpt": 0.06929762060962273
+  }
+}
