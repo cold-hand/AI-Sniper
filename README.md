@@ -6,9 +6,11 @@ Machine-Generated Text* (arXiv:2401.12070, ICML 2024), served end-to-end on
 Ollama.
 
 **Status (2026-12-05):** the **v3 register-recalibrated weights** are the served build on
-8755 (see [Register study + v3 recalibration](#register-study--v3-recalibration-2026-12-05-cut-over-same-day)).
-They catch 2026-era literary/reddit-confessional AI the v2-era razor passed as human
-(2x AI recall on the classic holdout; ~12% verdict-level human FPR is the traded cost).
+8755 (see [Register study + v3 recalibration](#register-study--v3-recalibration-2026-12-05-cut-over-same-day)),
+and the served stack is **AI-Sniper only** (8 features, no external API — ZeroGPT stays a
+manual comparison lane, see the v4 section). They catch 2026-era literary/reddit-confessional
+AI the v2-era razor passed as human (2x AI recall on the classic holdout; ~12% verdict-level
+human FPR is the traded cost).
 The v2 opt-in run instructions and `*_V2` env vars in the v2 section below remain valid
 if you need the old FPR-first behavior; the pre-v3 weights are archived at
 `data/calibration_v3/document_weights_superseded_20261205.json`.
@@ -680,10 +682,16 @@ Frozen (`FROZEN_V4.json`, commit 72166b4) and evaluated ONCE (`scripts/eval_v4.p
 
 Reporting rule learned: never print one "human FPR" over label-0 rows - the polish2/2b and
 hyh2 rows are AI-edited content and ZeroGPT flags them BY DESIGN; separate clean vs edited
-classes or the number is meaningless. Serving v4 requires `ZERO_GPT_ENABLED=true` + key on
-8755: every scored document makes one live API call (billing dependency, no graceful
-degradation). Cutover pending that decision; until then 8755 serves v3 with the ZeroGPT
-layer registered (manual lane).
+classes or the number is meaningless.
+
+**PRODUCT DECISION (2026-12-05, Erica): the SERVED stack is AI-Sniper only — 8-feature,
+no external API.** v4 is an archived comparison result, never served (its fit depends on a
+per-request ZeroGPT call). 8755 runs WITHOUT `ZERO_GPT_ENABLED`; the zerogpt methods
+disappear from `/layer1/methods`. ZeroGPT remains a MANUAL COMPARISON lane only: run the
+offline scripts with the env exported (`set -a; source .env; set +a; export ZERO_GPT_ENABLED=true`),
+e.g. `python scripts/probe_zerogpt.py <text-file>` or `scripts/score_zerogpt_registers.py`.
+Never wire ZeroGPT into the served container or future serving weights; comparison-only usage
+does not depend on the server.
 
 ### Known rough edges
 
