@@ -657,6 +657,34 @@ Meridian passage 0.0004% -> 81.1% likely, Opus post 0.0022% -> 88.8% likely. The
 behavior remains reproducible by serving
 `data/calibration_v3/document_weights_superseded_20261205.json` via `DOCUMENT_WEIGHTS_PATH`.
 
+#### v4 (ZeroGPT 9th feature) - frozen, evaluated, cutover pending decision
+
+The scored ZeroGPT register matrix (AUC **1.000** on 232 rows: 60/60 reddit AI at 100,
+111/112 AI >= 80, one Austen-excerpt human FP at 100) motivated the ninth feature:
+`calibrate_ensemble.py --document --zerogpt-scores <file>` joins the API-scored vectors
+(`data/calibration_v3/zerogpt_v4_scores.jsonl`, fit lane only) as `zl4-<row id>`.
+Fit: acc 0.968 / AUC 0.992 / **CV-AUC 0.984** (bias -3.44; `zerogpt` weight +0.0693 x a
+0-100 feature = a +-6.9 binary expert; judge_spec +2.11; p90 collapsed).
+Frozen (`FROZEN_V4.json`, commit 72166b4) and evaluated ONCE (`scripts/eval_v4.py`,
+381 rows; ZeroGPT features through a deterministic precomputed stub client wired via
+`Container(zerogpt_client_factory=...)` - no live API, exact served path):
+
+| class | n | v3 | v4 |
+|---|---|---|---|
+| fresh clean humans | 60 | 7 flagged (11.7%) | **0** (worst 20.1%) |
+| fresh AI (4 cloud models, both registers) | 35 | 16 (46%) | **35/35 (100%)** |
+| classic clean humans | 100 | ~1% | **1 (1.0%)** |
+| AI-polished/hybrid human posts (label 0, review class) | 85 | scattered | 26 at >65 - ZeroGPT flags 26; surfaces the polish residue |
+| classic AI incl. polish-AI | 102 | 68 (66.7%) | **101 (99.0%)** (miss: hyh2-021 splice) |
+| AUC fresh / classic | | 0.873 / 0.863 | **1.000 / 0.971** |
+
+Reporting rule learned: never print one "human FPR" over label-0 rows - the polish2/2b and
+hyh2 rows are AI-edited content and ZeroGPT flags them BY DESIGN; separate clean vs edited
+classes or the number is meaningless. Serving v4 requires `ZERO_GPT_ENABLED=true` + key on
+8755: every scored document makes one live API call (billing dependency, no graceful
+degradation). Cutover pending that decision; until then 8755 serves v3 with the ZeroGPT
+layer registered (manual lane).
+
 ### Known rough edges
 
 - Hybrid/AI-id collision across generator files (cosmetic only; see FROZEN_V2 known_issues).
