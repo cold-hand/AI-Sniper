@@ -8,6 +8,7 @@ Lanes:
 Output: data/calibration_v3/zerogpt_v4_scores.jsonl (resume-safe by id AND
 by normalized-text hash against the completed register pass).
 """
+import ast
 import hashlib
 import json
 import re
@@ -34,12 +35,23 @@ def norm_key(text: str) -> str:
 
 
 def load_lrows(subdir: str, filename: str, prefix: str, source: str) -> list[dict]:
+    """v2_1 note: hyh2 sentence-splice rows carry sentence_units (stringified
+    list) instead of full text; join the units the way the corpus builder did."""
     rows = []
     for line in (ROOT / subdir / filename).open(encoding="utf-8"):
         if not line.strip():
             continue
         r = json.loads(line)
-        rows.append({"id": f"{prefix}-{r['id']}", "label": r["label"], "subtype": r.get("subtype") or r.get("category") or r.get("bucket") or "n/a", "text": r["text"], "source": source})
+        if "text" in r:
+            text = r["text"]
+        elif "sentence_units" in r:
+            units = r["sentence_units"]
+            if isinstance(units, str):
+                units = ast.literal_eval(units)
+            text = " ".join(u.strip() for u in units)
+        else:
+            raise KeyError(f"{prefix}-{r['id']}: no text and no sentence_units")
+        rows.append({"id": f"{prefix}-{r['id']}", "label": r["label"], "subtype": r.get("subtype") or r.get("category") or r.get("bucket") or "n/a", "text": text, "source": source})
     return rows
 
 
