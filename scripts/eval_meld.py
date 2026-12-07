@@ -107,7 +107,7 @@ def summarize(all_scored: list[dict]) -> None:
         lo, hi = wilson_interval(k, n)
         return f"{k}/{n} [{lo*100:.1f}, {hi*100:.1f}]"
 
-    lines = [f"# MELD external test - {len(good)} rows scored (served stack, no ZeroGPT)", ""]
+    lines = [f"# BIG external test (DACTYL+Webis) - {len(good)} rows scored (served stack, no ZeroGPT)", ""]
     auc_cache: dict[tuple, float] = {}
 
     def auc(y: list[int], s: list[float]) -> float:
@@ -167,7 +167,7 @@ def summarize(all_scored: list[dict]) -> None:
         lines.append(f"- SCORE ERRORS: {errs}")
     lines.append("")
 
-    out = OUT_DIR / "summary_meld.md"
+    out = OUT_DIR / "summary_bigtest.md"
     out.write_text("\n".join(lines), encoding="utf-8")
     print(f"written: {out}", flush=True)
     print("\n".join(lines), flush=True)

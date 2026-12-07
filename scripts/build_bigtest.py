@@ -34,6 +34,7 @@ MIN_WORDS, MAX_WORDS = 200, 2000
 AI_CAP = 120  # per model x domain
 DACTYL_HUMAN_CAP_PER_DOMAIN = 800
 WEBIS_TARGET = 2000
+MAX_WEBIS_CANDIDATES = 30_000
 WEBIS_OFFSET_LINES = 50_000  # later-offset stream, same discipline as the v3 build
 TARGET_TOTAL = 10000
 
@@ -65,30 +66,41 @@ def shingles(t: str, n: int = 20) -> set:
 
 
 def webis_rows(count: int) -> list[dict]:
+    """Webis-TLDR-17 (single .json member, JSONL; fields per sample_human_v3.py)."""
     if not WEBIS_ZIP.exists():
         print(f"webis zip missing at {WEBIS_ZIP} - skipping top-up", flush=True)
         return []
     out: list[dict] = []
+    per_sub: Counter = Counter()
+    scanned = 0
     with zipfile.ZipFile(WEBIS_ZIP) as z:
-        name = [n for n in z.namelist() if n.lower().endswith(".csv")][0]
-        idx = 0
-        with z.open(name) as f:
-            reader = csv.DictReader(io.TextIOWrapper(f, encoding="utf-8", errors="replace"))
-            for row in reader:
-                idx += 1
-                if idx <= WEBIS_OFFSET_LINES:
+        member = next(n for n in z.namelist() if n.endswith(".json"))
+        with z.open(member) as raw:
+            for raw_line in raw:
+                scanned += 1
+                if scanned <= WEBIS_OFFSET_LINES:
                     continue
-                if idx % 7 != 0:  # spread stream
-                    continue
-                text = (row.get("content") or row.get("text") or row.get("ORIGINAL") or "").strip()
-                if not text:
-                    continue
-                w = len(text.split())
-                if MIN_WORDS <= w <= 600:
-                    out.append({"label": 0, "generator": "webis-human", "domain": "reddit", "text": text, "words": w, "source": "webis17"})
-                if len(out) >= count:
+                if len(out) >= MAX_WEBIS_CANDIDATES:
                     break
-        print(f"webis stream: scanned to line {idx}, collected {len(out)} candidate rows", flush=True)
+                try:
+                    row = json.loads(raw_line)
+                except json.JSONDecodeError:
+                    continue
+                title = str(row.get("normalizedTitle") or row.get("title") or "").strip()
+                body = str(row.get("body") or row.get("selftext") or "").strip()
+                text = f"{title}\n\n{body}".strip() if body and body != title else title
+                w = len(text.split())
+                if not (MIN_WORDS <= w <= 600):
+                    continue
+                sub = str(row.get("subreddit") or "unknown").strip()
+                if per_sub.get(sub, 0) >= 5:
+                    continue
+                if (scanned % 7) != 0:
+                    continue
+                per_sub[sub] += 1
+                if len(out) < WEBIS_TARGET:
+                    out.append({"label": 0, "generator": "webis-human", "domain": "reddit", "text": text, "words": w, "source": "webis17"})
+        print(f"webis stream: scanned {scanned} lines, {len(out)} rows ({len(per_sub)} subreddits)", flush=True)
     return out
 
 
