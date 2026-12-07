@@ -1,0 +1,156 @@
+#!/usr/bin/env bash
+# One-shot AI-Sniper install for a fresh vast.ai (or any CUDA Linux box) instance.
+#
+#   bash scripts/install_vastai.sh
+#
+# What it does:
+#   1. installs uv + python 3.13 if missing
+#   2. clones this repo into $DATA_ROOT (or uses the existing copy)
+#   3. creates .venv and installs the project
+#   4. downloads the stock HF models the served stack needs
+#   5. (optional) installs Ollama + judge model, else the judge layer is omitted
+#   6. starts uvicorn on 0.0.0.0:8755 and waits until it answers
+#
+# Env knobs:
+#   REPO_URL=...      repo to clone           (default github.com/cold-hand/AI-Sniper)
+#   GITHUB_TOKEN=...  clone token for private repos (weaves into the clone URL)
+#   DATA_ROOT=...     big-disk root           (default /workspace on vast.ai)
+#   INSTALL_OLLAMA=0  skip judge layer        (default: install it)
+#   HF_TOKEN=...      only needed for gated repos (not required for ours)
+#
+# Langfuse telemetry: this instance does NOT run the Langfuse stack (no docker).
+# If you later tunnel to your home instance, append LANGFUSE_HOST/PUBLIC_KEY/
+# SECRET_KEY to the generated .env and restart - the sink picks them up, and
+# without them the server simply runs with a no-op sink (never blocks scoring).
+set -euo pipefail
+
+REPO_URL="${REPO_URL:-https://github.com/cold-hand/AI-Sniper.git}"
+# private repo? pass GITHUB_TOKEN and we weave it into the clone URL
+if [ -n "${GITHUB_TOKEN:-}" ]; then
+    REPO_URL="${REPO_URL/https:\/\/github.com\//https://x-access-token:${GITHUB_TOKEN}@github.com/}"
+fi
+DATA_ROOT="${DATA_ROOT:-/workspace}"
+REPO_DIR="$DATA_ROOT/AI-Sniper"
+HF_HOME_DIR="$DATA_ROOT/hf-home"
+PYTHON_VERSION="3.13"
+INSTALL_OLLAMA="${INSTALL_OLLAMA:-1}"
+JUDGE_MODEL="qwen2.5:3b-instruct"
+PORT="${PORT:-8755}"
+HOST="${HOST:-0.0.0.0}"
+
+log() { printf '\n[vastai] %s\n' "$1"; }
+
+# --- 1. tooling -------------------------------------------------------------
+if ! command -v uv >/dev/null 2>&1; then
+    log "installing uv"
+    curl -LsSf https://astral.sh/uv/install.sh | sh
+fi
+export PATH="$HOME/.local/bin:$PATH"
+
+if ! command -v git >/dev/null 2>&1; then
+    log "installing git"
+    (apt-get update -y && apt-get install -y git curl) >/dev/null 2>&1 || true
+fi
+
+# --- 2. code ----------------------------------------------------------------
+mkdir -p "$DATA_ROOT"
+if [ -d "$REPO_DIR/.git" ]; then
+    log "repo already present at $REPO_DIR - pulling latest"
+    git -C "$REPO_DIR" pull --ff-only || log "pull failed, keeping existing checkout"
+else
+    log "cloning $REPO_URL into $REPO_DIR"
+    git clone "$REPO_URL" "$REPO_DIR"
+fi
+cd "$REPO_DIR"
+
+# --- 3. python env ----------------------------------------------------------
+log "creating .venv with python $PYTHON_VERSION"
+uv python install "$PYTHON_VERSION"
+uv venv --python "$PYTHON_VERSION" .venv
+uv pip install --python .venv/bin/python -e .
+
+# --- 4. models --------------------------------------------------------------
+log "downloading stock HF models into $HF_HOME_DIR"
+HF_HOME="$HF_HOME_DIR" VIRTUAL_ENV="$REPO_DIR/.venv" uv run --project "$REPO_DIR" python - <<'PY'
+from huggingface_hub import snapshot_download
+
+for repo in ("Qwen/Qwen2.5-3B", "desklib/ai-text-detector-v1.01"):
+    print(f"-> {repo}")
+    snapshot_download(repo)
+print("models ready")
+PY
+
+# --- 5. optional Ollama judge ------------------------------------------------
+if [ "$INSTALL_OLLAMA" = "1" ]; then
+    if ! command -v ollama >/dev/null 2>&1; then
+        log "installing Ollama"
+        curl -fsSL https://ollama.com/install.sh | sh || {
+            log "ollama install failed - continuing WITHOUT the judge layer"
+            INSTALL_OLLAMA=0
+        }
+    fi
+    if [ "$INSTALL_OLLAMA" = "1" ]; then
+        log "starting ollama serve + pulling $JUDGE_MODEL"
+        (nohup ollama serve >"$DATA_ROOT/ollama.log" 2>&1 &) || true
+        for _ in $(seq 1 30); do
+            curl -sf http://127.0.0.1:11434/api/health >/dev/null 2>&1 && break
+            sleep 1
+        done
+        ollama pull "$JUDGE_MODEL" || log "judge model pull failed - judge layer will be omitted"
+    fi
+else
+    log "INSTALL_OLLAMA=0 - judge layer omitted (degrades gracefully)"
+fi
+
+# --- 6. config ----------------------------------------------------------------
+if [ ! -f .env ]; then
+    log "creating minimal .env (no secrets needed to serve)"
+    cat > .env <<ENV
+LANGFUSE_HOST=http://localhost:3000
+ENV
+    log "note: no LANGFUSE keys set - traces use the no-op sink (server unaffected)"
+fi
+
+# --- 7. serve -----------------------------------------------------------------
+log "starting server on $HOST:$PORT"
+rm -f "$DATA_ROOT/ai-sniper.env"
+cat > "$DATA_ROOT/ai-sniper.env" <<ENV
+HF_HOME=$HF_HOME_DIR
+HF_HUB_ENABLE_HF_TRANSFER=1
+DEVICE=${DEVICE:-cuda}
+LOAD_IN_4BIT=${LOAD_IN_4BIT:-true}
+OPENBLAS_NUM_THREADS=4
+OMP_NUM_THREADS=4
+MKL_NUM_THREADS=4
+ENV
+if [ -f "$REPO_DIR/.env" ]; then cat "$REPO_DIR/.env" >> "$DATA_ROOT/ai-sniper.env"; fi
+
+set -a
+source "$DATA_ROOT/ai-sniper.env"
+set +a
+nohup .venv/bin/python -m uvicorn --app-dir "$REPO_DIR/src" ai_sniper.main:app \
+    --host "$HOST" --port "$PORT" \
+    > "$DATA_ROOT/ai-sniper-server.log" 2>&1 &
+
+# --- 8. readiness probe --------------------------------------------------------
+log "waiting for /layer1/methods (first boot loads ~6GB of weights)"
+READY=0
+for _ in $(seq 1 120); do
+    if curl -sf "http://127.0.0.1:$PORT/layer1/methods" >/dev/null 2>&1; then
+        READY=1
+        break
+    fi
+    sleep 5
+done
+
+if [ "$READY" != "1" ]; then
+    log "server did not become ready - last 30 log lines:"
+    tail -30 "$DATA_ROOT/ai-sniper-server.log"
+    exit 1
+fi
+
+log "AI-Sniper is UP on port $PORT"
+.venv/bin/python -c "import json, urllib.request; print(json.load(urllib.request.urlopen('http://127.0.0.1:$PORT/layer1/methods')))"
+log "scoring endpoint: POST http://127.0.0.1:$PORT/ensemble/inspect"
+log "server log: $DATA_ROOT/ai-sniper-server.log"
+log "vast.ai: expose port $PORT as a public URL and point the frontend there"
