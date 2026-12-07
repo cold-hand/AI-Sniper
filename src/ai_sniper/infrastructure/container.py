@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from pathlib import Path
 from typing import Callable
 
 from ai_sniper.application import (
@@ -11,6 +12,7 @@ from ai_sniper.application import (
     MethodRegistry,
     UnknownMethodError,
 )
+from ai_sniper.application.observability import NoopObservationSink
 from ai_sniper.application.document_use_case import InspectDocumentUseCase
 from ai_sniper.domain.ensemble import LogisticEnsembleScorer
 from ai_sniper.domain.layer1 import (
@@ -59,6 +61,7 @@ class Container:
         judge_client_factory: Callable[[Settings], object] | None = None,
         zerogpt_client_factory: Callable[[Settings], object] | None = None,
         ensemble_loader: Callable[[Settings], EnsembleWeights] | None = None,
+        observability_factory: Callable[[Settings, str | None], object] | None = None,
     ) -> None:
         self._settings = settings
         self._client_factory = client_factory or self._default_client_factory
@@ -70,6 +73,7 @@ class Container:
         self._judge_client_factory = judge_client_factory or self._default_judge_client_factory
         self._zerogpt_client_factory = zerogpt_client_factory or self._default_zerogpt_client_factory
         self._ensemble_loader = ensemble_loader or self._default_ensemble_loader
+        self._observability_factory = observability_factory or self._default_observability_factory
         self._client: object | None = None
         self._observer: object | None = None
         self._performer: object | None = None
@@ -78,6 +82,7 @@ class Container:
         self._ensemble_use_case: InspectEnsembleUseCase | None = None
         self._ensemble_features: list[str] = []
         self._tokenizer: object | None = None
+        self._observability: object | None = None
         self._built = False
 
     # --- construction ------------------------------------------------------
@@ -273,6 +278,14 @@ class Container:
             )
         except Exception as error:  # noqa: BLE001 - layer 4 must never break the classic endpoints
             print(f"note: layer-4 windowed scorer unavailable ({error}); classic ensemble remains", flush=True)
+        try:
+            weights_path = self._settings.document_weights_path
+            if not Path(weights_path).exists():
+                weights_path = None  # legacy ensemble fallback: sink factory resolves its own
+            self._observability = self._observability_factory(self._settings, weights_path)
+        except Exception as error:  # noqa: BLE001 - an observability failure must never block serve
+            print(f"note: observability sink build failed ({error}); traces disabled", flush=True)
+            self._observability = NoopObservationSink()
         self._built = True
 
     # --- accessors ---------------------------------------------------------
@@ -330,6 +343,10 @@ class Container:
             raise RuntimeError("container is not built yet; call build() before accessing the ensemble features")
         return list(self._ensemble_features)
 
+    @property
+    def observability(self):
+        return self._access("observability sink", self._observability)
+
     def _access(self, name: str, value: object | None) -> object | None:
         if not self._built or value is None:
             raise RuntimeError(f"container is not built yet; call build() before accessing the {name}")
@@ -386,6 +403,12 @@ class Container:
     @staticmethod
     def _default_ensemble_loader(settings: Settings) -> EnsembleWeights:
         return load_ensemble_weights(settings.ensemble_weights_path)
+
+    @staticmethod
+    def _default_observability_factory(settings: Settings, weights_path: str | None) -> object:
+        from .observability import build_observability_sink
+
+        return build_observability_sink(settings, weights_path=weights_path)
 
     @staticmethod
     def _default_judge_client_factory(settings: Settings) -> object:

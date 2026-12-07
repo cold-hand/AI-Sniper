@@ -1,0 +1,9 @@
+{
+ "corpus_sha256": "4dc3650a847fea59a304a759a6ed090c35fa26b6901e1b812e97fd9f9d7a08ea",
+ "served_document_weights_sha256": "cba5be4c729f210ea7830cf05fc5aaa839762b7d586099eeb02c1610ccb0fdea",
+ "rows": 10861,
+ "ai": 4865,
+ "human": 5996,
+ "built_from": "dactyl_test.parquet + webis-tldr-17 later-offset",
+ "note": "AI-Sniper-only served stack; no ZeroGPT; DACTYL = mid-2024 family lineage"
+}
