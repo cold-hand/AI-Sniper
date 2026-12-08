@@ -10,3 +10,6 @@ hf-cache/
 data/
 hf-cache/
 datasets/
+node_modules/
+frontend/dist/
+
