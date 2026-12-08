@@ -1,9 +1,14 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
-// Dev server proxies the detection API to the FastAPI app on 8755, so the
-// browser sees a single origin and no CORS wiring is needed anywhere.
-const api = "http://127.0.0.1:8755";
+// Dev server proxies the detection API to the FastAPI app. Default is the
+// local scoring server; set API_TARGET to score against a remote box, e.g.
+// $env:API_TARGET = "https://<instance>.vast.ai:<port>"  (PowerShell)
+// API_TARGET=https://<instance>.vast.ai:<port>           (bash)
+// The app serves CORS (CORS_ORIGINS, default *) so browser fetches reach it
+// cross-origin even when bypassing the proxy... the proxy below still exists
+// so a purely local run needs no CORS and no env vars.
+const api = process.env.API_TARGET || "http://127.0.0.1:8755";
 
 // Hardened against the "processing hung" stall: the FastAPI app closes idle
 // keep-alive connections after ~5s, and vite's proxy agent could re-use a

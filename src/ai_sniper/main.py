@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
 from ai_sniper.application import UnknownMethodError
 from ai_sniper.domain.layer1 import InsufficientTextError
@@ -25,6 +27,16 @@ def create_app(settings: Settings | None = None, *, container: Container | None 
 
     app = FastAPI(title="AI-Sniper", version="0.1.0", lifespan=lifespan)
     app.state.container = container or Container(settings or Settings.from_env())
+    # CORS: the scoring API is meant to be reachable cross-origin from the
+    # browser UI (e.g. vite dev on localhost scoring against a rented GPU box).
+    # CORS_ORIGINS is a comma list; default "*" for dev deployments.
+    cors_origins = [origin.strip() for origin in os.environ.get("CORS_ORIGINS", "*").split(",") if origin.strip()]
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=cors_origins or ["*"],
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
     app.include_router(layer1_router, prefix="/layer1", tags=["layer-1"])
     app.include_router(layer2_router, prefix="/layer2", tags=["layer-2"])
     app.include_router(ensemble_router, prefix="/ensemble", tags=["ensemble"])
