@@ -65,9 +65,13 @@ fi
 cd "$REPO_DIR"
 
 # --- 3. python env ----------------------------------------------------------
-log "creating .venv with python $PYTHON_VERSION"
-uv python install "$PYTHON_VERSION"
-uv venv --python "$PYTHON_VERSION" .venv
+if [ -x .venv/bin/python ]; then
+    log ".venv already exists - reusing"
+else
+    log "creating .venv with python $PYTHON_VERSION"
+    uv python install "$PYTHON_VERSION"
+    uv venv --python "$PYTHON_VERSION" .venv
+fi
 uv pip install --python .venv/bin/python -e .
 
 # Pascal GPUs (P40, GTX 10xx) need the cu126 toolchain: PyTorch 2.8+ CUDA 12.8
