@@ -26,9 +26,12 @@
 set -euo pipefail
 
 REPO_URL="${REPO_URL:-https://github.com/cold-hand/AI-Sniper.git}"
-# private repo? pass GITHUB_TOKEN and we weave it into the clone URL
+# private repo? pass GITHUB_TOKEN: we auth with an http extraHeader composed
+# at runtime so no credential ever appears in this file or in the clone URL.
+GIT_AUTH=()
 if [ -n "${GITHUB_TOKEN:-}" ]; then
-    REPO_URL="${REPO_URL/https:\/\/github.com\//https://x-access-token:${GITHUB_TOKEN}@github.com/}"
+    BASIC_AUTH=$(printf 'x-access-token:%s' "${GITHUB_TOKEN}" | base64 | tr -d '\n')
+    GIT_AUTH=(-c "http.extraHeader=Authorization: Basic ${BASIC_AUTH}")
 fi
 DATA_ROOT="${DATA_ROOT:-/workspace}"
 REPO_DIR="$DATA_ROOT/AI-Sniper"
@@ -57,10 +60,10 @@ fi
 mkdir -p "$DATA_ROOT"
 if [ -d "$REPO_DIR/.git" ]; then
     log "repo already present at $REPO_DIR - pulling latest"
-    git -C "$REPO_DIR" pull --ff-only || log "pull failed, keeping existing checkout"
+    git "${GIT_AUTH[@]}" -C "$REPO_DIR" pull --ff-only || log "pull failed, keeping existing checkout"
 else
-    log "cloning $REPO_URL into $REPO_DIR"
-    git clone "$REPO_URL" "$REPO_DIR"
+    log "cloning into $REPO_DIR"
+    git "${GIT_AUTH[@]}" clone "$REPO_URL" "$REPO_DIR"
 fi
 cd "$REPO_DIR"
 
@@ -74,12 +77,15 @@ else
 fi
 uv pip install --python .venv/bin/python -e .
 
-# Pascal GPUs (P40, GTX 10xx) need the cu126 toolchain: PyTorch 2.8+ CUDA 12.8
-# binaries dropped sm_61. cu126 wheels still cover sm_61..sm_90, so this pin is
-# safe on newer cards too. Override TORCH_WHEEL to "" to keep the PyPI default.
-TORCH_WHEEL="${TORCH_WHEEL:-torch==2.14.1+cu126}"
+# cu126 toolchain keeps Pascal (sm_61) support; cu126 wheels cover sm_61..sm_90.
+# torch 2.7.1 is DEFAULT because newer cu126 wheels (2.12+) carry nvshmem/nccl
+# linker-bundle mismatches (pytorch#183971: 'undefined symbol:
+# nvshmem_selected_device_transport' / 'ncclCommResume' on import). 2.7.1 is
+# self-contained and internally consistent. TORCH_WHEEL="" = PyPI default
+# (cuda 12.8+, drops Pascal) for Ampere-class cards.
+TORCH_WHEEL="${TORCH_WHEEL:-torch==2.7.1+cu126}"
 if [ -n "$TORCH_WHEEL" ]; then
-    log "pinning $TORCH_WHEEL (cu126 keeps Pascal support)"
+    log "installing $TORCH_WHEEL"
     uv pip install --python .venv/bin/python "$TORCH_WHEEL" \
         --index-url https://download.pytorch.org/whl/cu126
 fi
@@ -88,7 +94,8 @@ fi
 # nvshmem <=3.4.5 whose loader path shadows the pip wheel -> import dies with
 # "undefined symbol: nvshmem_selected_device_transport". Installing the
 # 3.6+ pip package (a symbol superset) and putting its lib dir FIRST in
-# LD_LIBRARY_PATH at serve time (see ai-sniper.env below) fixes both cases.
+# LD_LIBRARY_PATH at serve time (see below) keeps >=2.9 torch usable.
+# (With the default 2.7.1 wheel this library is simply never linked.)
 if ! uv pip install --python .venv/bin/python nvidia-nvshmem-cu12==3.6.5 2>/dev/null; then
     log "cu12 nvshmem wheel unavailable - trying cu13 build"
     uv pip install --python .venv/bin/python nvidia-nvshmem-cu13==3.6.5
