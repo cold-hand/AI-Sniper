@@ -14,6 +14,7 @@
 # Env knobs:
 #   REPO_URL=...      repo to clone           (default github.com/cold-hand/AI-Sniper)
 #   GITHUB_TOKEN=...  clone token for private repos (weaves into the clone URL)
+#   TORCH_WHEEL=...   pin torch build (default cu126 for Pascal; "" = PyPI)
 #   DATA_ROOT=...     big-disk root           (default /workspace on vast.ai)
 #   INSTALL_OLLAMA=0  skip judge layer        (default: install it)
 #   HF_TOKEN=...      only needed for gated repos (not required for ours)
@@ -68,6 +69,16 @@ log "creating .venv with python $PYTHON_VERSION"
 uv python install "$PYTHON_VERSION"
 uv venv --python "$PYTHON_VERSION" .venv
 uv pip install --python .venv/bin/python -e .
+
+# Pascal GPUs (P40, GTX 10xx) need the cu126 toolchain: PyTorch 2.8+ CUDA 12.8
+# binaries dropped sm_61. cu126 wheels still cover sm_61..sm_90, so this pin is
+# safe on newer cards too. Override TORCH_WHEEL to "" to keep the PyPI default.
+TORCH_WHEEL="${TORCH_WHEEL:-torch==2.14.1+cu126}"
+if [ -n "$TORCH_WHEEL" ]; then
+    log "pinning $TORCH_WHEEL (cu126 keeps Pascal support)"
+    uv pip install --python .venv/bin/python "$TORCH_WHEEL" \
+        --index-url https://download.pytorch.org/whl/cu126
+fi
 
 # --- 4. models --------------------------------------------------------------
 log "downloading stock HF models into $HF_HOME_DIR"
