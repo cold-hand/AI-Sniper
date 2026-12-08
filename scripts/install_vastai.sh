@@ -80,6 +80,16 @@ if [ -n "$TORCH_WHEEL" ]; then
         --index-url https://download.pytorch.org/whl/cu126
 fi
 
+# torch >=2.9 links libtorch_nvshmem.so; template images often carry a system
+# nvshmem <=3.4.5 whose loader path shadows the pip wheel -> import dies with
+# "undefined symbol: nvshmem_selected_device_transport". Installing the
+# 3.6+ pip package (a symbol superset) and putting its lib dir FIRST in
+# LD_LIBRARY_PATH at serve time (see ai-sniper.env below) fixes both cases.
+if ! uv pip install --python .venv/bin/python nvidia-nvshmem-cu12==3.6.5 2>/dev/null; then
+    log "cu12 nvshmem wheel unavailable - trying cu13 build"
+    uv pip install --python .venv/bin/python nvidia-nvshmem-cu13==3.6.5
+fi
+
 # --- 4. models --------------------------------------------------------------
 log "downloading stock HF models into $HF_HOME_DIR"
 HF_HOME="$HF_HOME_DIR" VIRTUAL_ENV="$REPO_DIR/.venv" uv run --project "$REPO_DIR" python - <<'PY'
@@ -139,6 +149,17 @@ if [ -f "$REPO_DIR/.env" ]; then cat "$REPO_DIR/.env" >> "$DATA_ROOT/ai-sniper.e
 set -a
 source "$DATA_ROOT/ai-sniper.env"
 set +a
+
+# point the loader at the pip nvshmem lib before anything template-side
+SITE_DIR="$REPO_DIR/.venv/lib/python$PYTHON_VERSION/site-packages"
+if [ -d "$SITE_DIR/nvidia/nvshmem/lib" ]; then
+    export LD_LIBRARY_PATH="$SITE_DIR/nvidia/nvshmem/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
+
+# fail loudly here (with the full error) instead of deep inside uvicorn startup
+log "torch sanity check"
+.venv/bin/python -c "import torch; print('torch', torch.__version__, '| cuda:', torch.cuda.is_available(), '|', torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'NO GPU')"
+
 nohup .venv/bin/python -m uvicorn --app-dir "$REPO_DIR/src" ai_sniper.main:app \
     --host "$HOST" --port "$PORT" \
     > "$DATA_ROOT/ai-sniper-server.log" 2>&1 &
