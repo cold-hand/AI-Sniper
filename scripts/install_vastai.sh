@@ -154,10 +154,16 @@ set -a
 source "$DATA_ROOT/ai-sniper.env"
 set +a
 
-# point the loader at the pip nvshmem lib before anything template-side
+# Vast/host templates often export LD_LIBRARY_PATH with system CUDA dirs that
+# carry OLD copies of nvidia libs (nvshmem, nccl, cudnn...). torch's pip wheels
+# bundle matching versions under site-packages/nvidia/*/lib, but LD_LIBRARY_PATH
+# wins over wheel rpath - so it MUST point at the pip-bundled dirs first, else
+# imports die with "undefined symbol" (nvshmem_selected_device_transport,
+# ncclCommResume, ...). Prepend every nvidia pip lib dir.
 SITE_DIR="$REPO_DIR/.venv/lib/python$PYTHON_VERSION/site-packages"
-if [ -d "$SITE_DIR/nvidia/nvshmem/lib" ]; then
-    export LD_LIBRARY_PATH="$SITE_DIR/nvidia/nvshmem/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+NVIDIA_LIBS=$(find "$SITE_DIR/nvidia" -mindepth 2 -maxdepth 2 -type d -name lib 2>/dev/null | sort)
+if [ -n "$NVIDIA_LIBS" ]; then
+    export LD_LIBRARY_PATH="$(printf '%s:' $NVIDIA_LIBS)${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH}"
 fi
 
 # fail loudly here (with the full error) instead of deep inside uvicorn startup
