@@ -86,8 +86,10 @@ uv pip install --python .venv/bin/python -e .
 TORCH_WHEEL="${TORCH_WHEEL:-torch==2.7.1+cu126}"
 if [ -n "$TORCH_WHEEL" ]; then
     log "installing $TORCH_WHEEL"
-    uv pip install --python .venv/bin/python "$TORCH_WHEEL" \
-        --index-url https://download.pytorch.org/whl/cu126
+    # --reinstall-package torch: exact pin must WIN even when a different
+    # torch is already installed (rerun after a version change)
+    uv pip install --python .venv/bin/python --reinstall-package "torch" \
+        "$TORCH_WHEEL" --index-url https://download.pytorch.org/whl/cu126
 fi
 
 # torch >=2.9 links libtorch_nvshmem.so; template images often carry a system
