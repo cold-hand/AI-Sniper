@@ -56,18 +56,27 @@ if ! command -v git >/dev/null 2>&1; then
     (apt-get update -y && apt-get install -y git curl) >/dev/null 2>&1 || true
 fi
 
-# --- 2. code ----------------------------------------------------------------
+# --- 2. code (pull + reexec: never keep reading a file git just rewrote) ----
 mkdir -p "$DATA_ROOT"
 if [ -d "$REPO_DIR/.git" ]; then
-    log "repo already present at $REPO_DIR - pulling latest"
-    git "${GIT_AUTH[@]}" -C "$REPO_DIR" pull --ff-only || log "pull failed, keeping existing checkout"
+    if [ -z "${_AI_SNIPER_REEXEC:-}" ]; then
+        OLD_HEAD=$(git -C "$REPO_DIR" rev-parse HEAD 2>/dev/null || echo none)
+        git "${GIT_AUTH[@]}" -C "$REPO_DIR" fetch origin main >/dev/null 2>&1 || true
+        git -C "$REPO_DIR" reset --hard -q origin/main 2>/dev/null || true
+        NEW_HEAD=$(git -C "$REPO_DIR" rev-parse HEAD 2>/dev/null || echo none)
+        if [ "$OLD_HEAD" != "$NEW_HEAD" ] && [ "$NEW_HEAD" != "none" ]; then
+            log "script updated ($OLD_HEAD -> $NEW_HEAD) - re-executing fresh copy"
+            export _AI_SNIPER_REEXEC=1
+            exec bash "$0" "$@"
+        fi
+    fi
 else
     log "cloning into $REPO_DIR"
     git "${GIT_AUTH[@]}" clone "$REPO_URL" "$REPO_DIR"
 fi
 cd "$REPO_DIR"
 
-# --- 3. python env ----------------------------------------------------------
+# --- 3. python env: venv, pinned torch FIRST, then project -------------------
 if [ -x .venv/bin/python ]; then
     log ".venv already exists - reusing"
 else
@@ -75,22 +84,29 @@ else
     uv python install "$PYTHON_VERSION"
     uv venv --python "$PYTHON_VERSION" .venv
 fi
-uv pip install --python .venv/bin/python -e .
 
-# cu126 toolchain keeps Pascal (sm_61) support; cu126 wheels cover sm_61..sm_90.
-# torch 2.7.1 is DEFAULT because newer cu126 wheels (2.12+) carry nvshmem/nccl
-# linker-bundle mismatches (pytorch#183971: 'undefined symbol:
-# nvshmem_selected_device_transport' / 'ncclCommResume' on import). 2.7.1 is
-# self-contained and internally consistent. TORCH_WHEEL="" = PyPI default
-# (cuda 12.8+, drops Pascal) for Ampere-class cards.
+# cu126 toolchain keeps Pascal (sm_61) support; cu126 wheels cover sm_61..sm_89.
+# torch 2.7.1 default: newer cu126 wheels (2.12+) carry nvshmem/nccl
+# linker-bundle mismatches (pytorch#183971). Pinning BEFORE the project deps
+# gives one coherent resolve (2.7.1 + its cu12 nvidia deps); the later
+# `-e .` step sees the pin satisfied and adds only runtime deps.
 TORCH_WHEEL="${TORCH_WHEEL:-torch==2.7.1+cu126}"
 if [ -n "$TORCH_WHEEL" ]; then
-    log "installing $TORCH_WHEEL"
+    PIN_VERSION="${TORCH_WHEEL#*==}"
+    log "pinning $TORCH_WHEEL (before project deps)"
     # --reinstall-package torch: exact pin must WIN even when a different
     # torch is already installed (rerun after a version change)
     uv pip install --python .venv/bin/python --reinstall-package "torch" \
         "$TORCH_WHEEL" --index-url https://download.pytorch.org/whl/cu126
+    .venv/bin/python -c "
+import importlib.metadata as m, sys
+v = m.version('torch')
+print('torch resolved:', v)
+sys.exit(0 if v == '$PIN_VERSION' else 1)
+" || { log "torch pin did not take (resolved version differs) - aborting"; exit 1; }
 fi
+
+uv pip install --python .venv/bin/python -e .
 
 # torch >=2.9 links libtorch_nvshmem.so; template images often carry a system
 # nvshmem <=3.4.5 whose loader path shadows the pip wheel -> import dies with
