@@ -29,6 +29,7 @@ export default defineConfig({
   plugins: [react()],
   server: {
     host: "127.0.0.1", // pin IPv4 loopback - default binds ::1 only and 127.0.0.1 gets refused
+    allowedHosts: true, // the UI is shared via tunnels whose hostnames rotate (ngrok/cloudflare) - allow any Host
     proxy: {
       "/layer1": proxyRoute,
       "/layer2": proxyRoute,
