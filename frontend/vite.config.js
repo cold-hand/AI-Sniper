@@ -1,14 +1,16 @@
-import { defineConfig } from "vite";
+import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
 
-// Dev server proxies the detection API to the FastAPI app. Default is the
-// local scoring server; set API_TARGET to score against a remote box, e.g.
-// $env:API_TARGET = "https://<instance>.vast.ai:<port>"  (PowerShell)
-// API_TARGET=https://<instance>.vast.ai:<port>           (bash)
-// The app serves CORS (CORS_ORIGINS, default *) so browser fetches reach it
-// cross-origin even when bypassing the proxy... the proxy below still exists
-// so a purely local run needs no CORS and no env vars.
-const api = process.env.API_TARGET || "http://127.0.0.1:8755";
+// Dev server proxies the detection API to the FastAPI app. The target
+// resolves in priority order: real env API_TARGET (PowerShell $env:... /
+// bash export), then frontend/.env or frontend/.env.local API_TARGET=
+// (gitignored), then the local default. loadEnv with an empty prefix pulls
+// ALL vars from the frontend .env files (vite only exposes VITE_-prefixed
+// ones, and only after the config has already been evaluated).
+const api =
+  process.env.API_TARGET ||
+  loadEnv("development", process.cwd(), "").API_TARGET ||
+  "http://127.0.0.1:8755";
 
 // Hardened against the "processing hung" stall: the FastAPI app closes idle
 // keep-alive connections after ~5s, and vite's proxy agent could re-use a

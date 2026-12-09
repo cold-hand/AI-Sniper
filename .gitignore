@@ -12,4 +12,6 @@ hf-cache/
 datasets/
 node_modules/
 frontend/dist/
+frontend/.env
+frontend/.env.*
 
