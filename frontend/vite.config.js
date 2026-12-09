@@ -20,6 +20,9 @@ const api =
 // removes the stale keep-alive socket reuse entirely.
 const proxyRoute = {
   target: api,
+  // Remote targets require a rewritten Host header (otherwise the upstream
+  // CDN sees Host: 127.0.0.1:5173 and answers 403 - Cloudflare does).
+  changeOrigin: true,
   timeout: 90_000,
   proxyTimeout: 90_000,
   configure: (proxy) => {

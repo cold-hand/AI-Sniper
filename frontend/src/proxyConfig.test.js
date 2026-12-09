@@ -12,6 +12,7 @@ describe("vite proxy hardening", () => {
       expect(opts, `${route} must be an options object, not the string shorthand`).toBeTypeOf("object");
       expect(opts.proxyTimeout, `${route} proxyTimeout`).toBeGreaterThan(0);
       expect(opts.timeout, `${route} timeout`).toBeGreaterThan(0);
+      expect(opts.changeOrigin, `${route} rewrites Host for remote targets (CDN 403 without it)`).toBe(true);
       expect(typeof opts.configure, `${route} configure hook`).toBe("function");
     }
   });
