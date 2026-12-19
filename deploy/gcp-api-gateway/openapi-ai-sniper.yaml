@@ -1,0 +1,105 @@
+# AI-Sniper Google API Gateway spec — upload target
+#
+# Console: API Gateway -> (your API) -> Configs -> Upload OpenAPI spec
+# Or CLI:  gcloud api-gateway api-configs create ai-sniper-config \
+#            --api=ai-sniper-api --project=<PROJECT> \
+#            --api-config-spec=openapi-ai-sniper.yaml
+#          gcloud api-gateway gateways create ai-sniper-gw \
+#            --api=ai-sniper-api --api-config=ai-sniper-config \
+#            --location=us-central1 --project=<PROJECT>
+#
+# Rotation drill (trycloudflare URL changed):
+#   1. edit x-google-backend.address below to the new tunnel URL
+#   2. gcloud api-gateway api-configs create ai-sniper-config-<date> \
+#        --api=ai-sniper-api --api-config-spec=openapi-ai-sniper.yaml
+#   3. update the gateway to the new config (zero frontend changes)
+
+swagger: "2.0"
+info:
+  title: AI-Sniper Scoring
+  description: >-
+    Bridges a Reddit Devvit app to a private AI-text-scoring backend.
+    Accepts post text only; the request contract is enforced by schema.
+  version: "1.0.0"
+schemes:
+  - https
+consumes:
+  - application/json
+produces:
+  - application/json
+x-google-backend:
+  # CONSTANT_ADDRESS: the gateway forwards to exactly this URL+path,
+  # independent of the request path seen by clients.
+  address: https://peripheral-luxury-roots-vacations.trycloudflare.com/ensemble/inspect
+  path_translation: CONSTANT_ADDRESS
+  protocol: http/1.1
+  deadline: 30.0
+# host: not needed - the gateway serves at <gateway-hash>-<api-id>.gateway.dev
+securityDefinitions:
+  api_key:
+    type: apiKey
+    name: x-api-key
+    in: header
+security:
+  - api_key: []
+paths:
+  /ensemble/inspect:
+    post:
+      summary: Score post text for AI likelihood
+      description: >-
+        Returns ai_likelihood (0-100), verdict, estimated_ai_share and
+        per-sentence chunk scores. Only the raw text is accepted and
+        forwarded - nothing else is stored or sent.
+      operationId: inspectText
+      parameters:
+        - in: body
+          name: body
+          required: true
+          schema:
+            $ref: "#/definitions/InspectRequest"
+      responses:
+        "200":
+          description: Scored
+          schema:
+            $ref: "#/definitions/InspectResponse"
+        "400":
+          description: "Body not exactly {'text': string}"
+        "422":
+          description: Text too short to score
+        "502":
+          description: Scoring backend unavailable
+        "504":
+          description: Scoring backend timed out (cold start above 60s)
+definitions:
+  InspectRequest:
+    type: object
+    additionalProperties: false
+    required:
+      - text
+    properties:
+      text:
+        type: string
+        maxLength: 40000
+        minLength: 1
+        description: The bare post text. No usernames, URLs or metadata.
+  InspectResponse:
+    type: object
+    properties:
+      ai_likelihood:
+        type: number
+        description: 0-100 calibrated likelihood the text is AI-generated
+      verdict:
+        type: string
+        enum: [unlikely, uncertain, likely]
+      estimated_ai_share:
+        type: number
+        description: 0-100 share of the post estimated machine-made
+      sentence_scores:
+        type: array
+        items:
+          type: number
+        description: Per-chunk (sentence-window) scores used for chunking
+      review:
+        type: object
+      layer_scores:
+        type: object

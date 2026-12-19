@@ -1,0 +1,21 @@
+{
+  "name": "ai-sniper-devvit",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Private Reddit Devvit app that scans incoming self-posts with AI-Sniper and sends a Modmail alert when AI scores reach 50% or higher.",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "upload": "devvit upload",
+    "playtest": "devvit playtest"
+  },
+  "dependencies": {
+    "@devvit/public-api": "^0.11.14",
+    "ai-sniper": "file:.."
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3",
+    "vitest": "^3.2.0"
+  }
+}

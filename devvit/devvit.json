@@ -1,0 +1,16 @@
+{
+  "$schema": "https://developers.reddit.com/schema/config-file.v1.json",
+  "name": "ai-sniper-mod",
+  "version": "0.1.0",
+  "blocks": {
+    "entry": "src/main.ts"
+  },
+  "permissions": {
+    "http": {
+      "enable": true,
+      "domains": [
+        "ai-sniper-gateway-abn9vxq1.ue.gateway.dev"
+      ]
+    }
+  }
+}
