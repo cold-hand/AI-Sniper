@@ -6,8 +6,11 @@ import {
   MAX_ALERT_THRESHOLD,
   MAX_TEXT_LENGTH,
   MIN_ALERT_THRESHOLD,
+  resolveAlertChannels,
   resolveAlertThreshold,
   validateAlertThreshold,
+  validateDiscordWebhookUrl,
+  validateSlackWebhookUrl,
 } from "./policy.js";
 
 describe("extractScannableText", () => {
@@ -113,5 +116,37 @@ describe("validateAlertThreshold & resolveAlertThreshold", () => {
     expect(resolveAlertThreshold(undefined)).toBe(50);
     expect(resolveAlertThreshold(0)).toBe(50);
     expect(resolveAlertThreshold(150)).toBe(50);
+  });
+});
+
+describe("webhook URL validators & resolveAlertChannels", () => {
+  it("allows empty Discord/Slack webhook URLs and validates non-empty prefixes", () => {
+    expect(validateDiscordWebhookUrl("")).toBeUndefined();
+    expect(validateDiscordWebhookUrl(undefined)).toBeUndefined();
+    expect(validateDiscordWebhookUrl("https://discord.com/api/webhooks/123/abc")).toBeUndefined();
+    expect(validateDiscordWebhookUrl("https://evil.example.com/hook")).toBeTypeOf("string");
+    expect(validateDiscordWebhookUrl("https://discord.com/api/webhooks/")).toBeTypeOf("string");
+
+    expect(validateSlackWebhookUrl("")).toBeUndefined();
+    expect(validateSlackWebhookUrl(undefined)).toBeUndefined();
+    expect(validateSlackWebhookUrl("https://hooks.slack.com/services/T00/B00/XXX")).toBeUndefined();
+    expect(validateSlackWebhookUrl("https://evil.example.com/hook")).toBeTypeOf("string");
+    expect(validateSlackWebhookUrl("https://hooks.slack.com/services/")).toBeTypeOf("string");
+  });
+
+  it("normalizes and deduplicates selected alert channels with modmail fallback", () => {
+    expect(resolveAlertChannels(undefined)).toEqual(["modmail"]);
+    expect(resolveAlertChannels([])).toEqual(["modmail"]);
+    expect(resolveAlertChannels(["unknown"])).toEqual(["modmail"]);
+    expect(resolveAlertChannels("discord")).toEqual(["discord"]);
+    expect(resolveAlertChannels(["discord", "slack", "discord", "invalid"])).toEqual([
+      "discord",
+      "slack",
+    ]);
+    expect(resolveAlertChannels(["modmail", "discord", "slack"])).toEqual([
+      "modmail",
+      "discord",
+      "slack",
+    ]);
   });
 });

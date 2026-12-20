@@ -1,5 +1,6 @@
-import type { ModmailPort } from "../application/ports.js";
-import type { ModmailAlert } from "../domain/types.js";
+import type { AlertNotifierPort } from "../application/ports.js";
+import { formatModmailAlert } from "../domain/modmailFormatter.js";
+import type { AlertDecision, InspectionScore, PostSubmission } from "../domain/types.js";
 
 /**
  * Minimal subset of Devvit's context.reddit.modMail client needed by this adapter.
@@ -13,18 +14,24 @@ export interface DevvitModMailClient {
 }
 
 /**
- * Infrastructure adapter that delivers Modmail alerts via Devvit's ModMailService.
+ * Infrastructure adapter that delivers alerts via Reddit Modmail notifications.
  */
-export class DevvitModmailAdapter implements ModmailPort {
+export class DevvitModmailAdapter implements AlertNotifierPort {
+  readonly channel = "modmail" as const;
   private readonly modMailClient: DevvitModMailClient;
 
   constructor(modMailClient: DevvitModMailClient) {
     this.modMailClient = modMailClient;
   }
 
-  async sendNotification(subredditId: `t5_${string}`, alert: ModmailAlert): Promise<string> {
+  async notify(
+    post: PostSubmission,
+    score: InspectionScore,
+    decision: AlertDecision,
+  ): Promise<string> {
+    const alert = formatModmailAlert(post, score, decision);
     return this.modMailClient.createModNotification({
-      subredditId,
+      subredditId: post.subredditId,
       subject: alert.subject,
       bodyMarkdown: alert.bodyMarkdown,
     });

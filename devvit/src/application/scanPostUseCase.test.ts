@@ -1,13 +1,23 @@
 import { describe, expect, it, vi } from "vitest";
-import type { LoggerPort, ModmailPort, ScoringClientPort } from "./ports.js";
+import type { AlertNotifierPort, LoggerPort, ScoringClientPort } from "./ports.js";
 import { ScanPostUseCase } from "./scanPostUseCase.js";
-import type { PostSubmission } from "../domain/types.js";
+import type { AlertChannel, PostSubmission } from "../domain/types.js";
 
 function makeLogger(): LoggerPort {
   return {
     info: vi.fn(),
     warn: vi.fn(),
     error: vi.fn(),
+  };
+}
+
+function makeNotifier(channel: AlertChannel, result: string | Error = `${channel}_ok`): AlertNotifierPort {
+  return {
+    channel,
+    notify:
+      result instanceof Error
+        ? vi.fn().mockRejectedValue(result)
+        : vi.fn().mockResolvedValue(result),
   };
 }
 
@@ -22,31 +32,31 @@ const basePost: PostSubmission = {
 };
 
 describe("ScanPostUseCase", () => {
-  it("skips posts with empty text bodies without calling AI-Sniper or Modmail", async () => {
+  it("skips posts with empty text bodies without calling AI-Sniper or notifiers", async () => {
     const scoringClient: ScoringClientPort = { inspect: vi.fn() };
-    const modmail: ModmailPort = { sendNotification: vi.fn() };
-    const useCase = new ScanPostUseCase({ scoringClient, modmail, logger: makeLogger() });
+    const modmail = makeNotifier("modmail");
+    const useCase = new ScanPostUseCase({ scoringClient, notifiers: [modmail], logger: makeLogger() });
 
     const outcome = await useCase.execute({ ...basePost, body: "   " });
 
     expect(outcome).toEqual({ status: "skipped_empty" });
     expect(scoringClient.inspect).not.toHaveBeenCalled();
-    expect(modmail.sendNotification).not.toHaveBeenCalled();
+    expect(modmail.notify).not.toHaveBeenCalled();
   });
 
   it("skips posts when AI-Sniper returns null (422 text too short)", async () => {
     const scoringClient: ScoringClientPort = { inspect: vi.fn().mockResolvedValue(null) };
-    const modmail: ModmailPort = { sendNotification: vi.fn() };
-    const useCase = new ScanPostUseCase({ scoringClient, modmail, logger: makeLogger() });
+    const modmail = makeNotifier("modmail");
+    const useCase = new ScanPostUseCase({ scoringClient, notifiers: [modmail], logger: makeLogger() });
 
     const outcome = await useCase.execute(basePost);
 
     expect(outcome).toEqual({ status: "skipped_too_short" });
     expect(scoringClient.inspect).toHaveBeenCalledWith(basePost.body);
-    expect(modmail.sendNotification).not.toHaveBeenCalled();
+    expect(modmail.notify).not.toHaveBeenCalled();
   });
 
-  it("does not send Modmail when both overall and estimated share are below 50%", async () => {
+  it("does not notify when both overall and estimated share are below threshold", async () => {
     const scoringClient: ScoringClientPort = {
       inspect: vi.fn().mockResolvedValue({
         aiLikelihood: 24.5,
@@ -54,16 +64,16 @@ describe("ScanPostUseCase", () => {
         verdict: "unlikely",
       }),
     };
-    const modmail: ModmailPort = { sendNotification: vi.fn() };
-    const useCase = new ScanPostUseCase({ scoringClient, modmail, logger: makeLogger() });
+    const modmail = makeNotifier("modmail");
+    const useCase = new ScanPostUseCase({ scoringClient, notifiers: [modmail], logger: makeLogger() });
 
     const outcome = await useCase.execute(basePost);
 
     expect(outcome.status).toBe("below_threshold");
-    expect(modmail.sendNotification).not.toHaveBeenCalled();
+    expect(modmail.notify).not.toHaveBeenCalled();
   });
 
-  it("sends Modmail when overall AI likelihood is >= 50%", async () => {
+  it("dispatches to all configured channels (Modmail, Discord, Slack) when overall >= 50%", async () => {
     const scoringClient: ScoringClientPort = {
       inspect: vi.fn().mockResolvedValue({
         aiLikelihood: 82.1,
@@ -71,28 +81,30 @@ describe("ScanPostUseCase", () => {
         verdict: "likely",
       }),
     };
-    const modmail: ModmailPort = {
-      sendNotification: vi.fn().mockResolvedValue("conv_001"),
-    };
-    const useCase = new ScanPostUseCase({ scoringClient, modmail, logger: makeLogger() });
+    const modmail = makeNotifier("modmail", "conv_001");
+    const discord = makeNotifier("discord", "discord:204");
+    const slack = makeNotifier("slack", "slack:200");
+    const useCase = new ScanPostUseCase({
+      scoringClient,
+      notifiers: [modmail, discord, slack],
+      logger: makeLogger(),
+    });
 
     const outcome = await useCase.execute(basePost);
 
     expect(outcome.status).toBe("alert_sent");
     if (outcome.status === "alert_sent") {
-      expect(outcome.conversationId).toBe("conv_001");
       expect(outcome.decision.reasons).toEqual(["overall_likelihood"]);
+      expect(outcome.deliveries).toEqual([
+        { channel: "modmail", referenceId: "conv_001" },
+        { channel: "discord", referenceId: "discord:204" },
+        { channel: "slack", referenceId: "slack:200" },
+      ]);
+      expect(outcome.failures).toEqual([]);
     }
-    expect(modmail.sendNotification).toHaveBeenCalledTimes(1);
-    const [subId, alert] = vi.mocked(modmail.sendNotification).mock.calls[0];
-    expect(subId).toBe("t5_sub123");
-    expect(alert.bodyMarkdown).toContain("https://www.reddit.com/r/example/comments/xyz789/my_new_essay/");
-    expect(alert.bodyMarkdown).toContain("82.1%");
-    expect(alert.bodyMarkdown).toContain("30.0%");
-    expect(alert.bodyMarkdown).toContain("likely to be AI generated");
   });
 
-  it("sends Modmail when estimated AI share is >= 50% even if overall is below 50%", async () => {
+  it("isolates per-channel failures so other selected channels still receive alerts", async () => {
     const scoringClient: ScoringClientPort = {
       inspect: vi.fn().mockResolvedValue({
         aiLikelihood: 35.0,
@@ -100,17 +112,40 @@ describe("ScanPostUseCase", () => {
         verdict: "uncertain",
       }),
     };
-    const modmail: ModmailPort = {
-      sendNotification: vi.fn().mockResolvedValue("conv_002"),
-    };
-    const useCase = new ScanPostUseCase({ scoringClient, modmail, logger: makeLogger() });
+    const discord = makeNotifier("discord", new Error("Discord 500"));
+    const slack = makeNotifier("slack", "slack:200");
+    const useCase = new ScanPostUseCase({
+      scoringClient,
+      notifiers: [discord, slack],
+      logger: makeLogger(),
+    });
 
     const outcome = await useCase.execute(basePost);
 
     expect(outcome.status).toBe("alert_sent");
     if (outcome.status === "alert_sent") {
-      expect(outcome.decision.reasons).toEqual(["estimated_ai_share"]);
+      expect(outcome.deliveries).toEqual([{ channel: "slack", referenceId: "slack:200" }]);
+      expect(outcome.failures).toHaveLength(1);
+      expect(outcome.failures[0].channel).toBe("discord");
     }
-    expect(modmail.sendNotification).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns alert_failed when every configured notifier fails", async () => {
+    const scoringClient: ScoringClientPort = {
+      inspect: vi.fn().mockResolvedValue({
+        aiLikelihood: 90.0,
+        estimatedAiShare: 85.0,
+        verdict: "likely",
+      }),
+    };
+    const discord = makeNotifier("discord", new Error("Discord 500"));
+    const useCase = new ScanPostUseCase({
+      scoringClient,
+      notifiers: [discord],
+      logger: makeLogger(),
+    });
+
+    const outcome = await useCase.execute(basePost);
+    expect(outcome.status).toBe("alert_failed");
   });
 });

@@ -1,9 +1,14 @@
-import type { AlertDecision, AlertTriggerReason, InspectionScore } from "./types.js";
+import type { AlertChannel, AlertDecision, AlertTriggerReason, InspectionScore } from "./types.js";
 
 export const DEFAULT_ALERT_THRESHOLD = 50;
 export const MIN_ALERT_THRESHOLD = 1;
 export const MAX_ALERT_THRESHOLD = 100;
 export const MAX_TEXT_LENGTH = 40_000;
+export const DEFAULT_ALERT_CHANNELS: readonly AlertChannel[] = ["modmail"];
+
+const VALID_CHANNELS = new Set<AlertChannel>(["modmail", "discord", "slack"]);
+const DISCORD_WEBHOOK_PREFIX = "https://discord.com/api/webhooks/";
+const SLACK_WEBHOOK_PREFIX = "https://hooks.slack.com/services/";
 
 /**
  * Validates a moderator-configured sensitivity threshold percentage (1-100).
@@ -25,6 +30,48 @@ export function validateAlertThreshold(value: number | undefined): string | unde
  */
 export function resolveAlertThreshold(value: number | undefined): number {
   return validateAlertThreshold(value) === undefined ? (value as number) : DEFAULT_ALERT_THRESHOLD;
+}
+
+/**
+ * Validates an optional Discord incoming webhook URL (must use discord.com to match devvit.json).
+ */
+export function validateDiscordWebhookUrl(value: string | undefined): string | undefined {
+  const trimmed = value?.trim() ?? "";
+  if (!trimmed) return undefined;
+  if (!trimmed.startsWith(DISCORD_WEBHOOK_PREFIX) || trimmed.length <= DISCORD_WEBHOOK_PREFIX.length) {
+    return `Discord webhook URL must start with ${DISCORD_WEBHOOK_PREFIX}`;
+  }
+  return undefined;
+}
+
+/**
+ * Validates an optional Slack incoming webhook URL (must use hooks.slack.com to match devvit.json).
+ */
+export function validateSlackWebhookUrl(value: string | undefined): string | undefined {
+  const trimmed = value?.trim() ?? "";
+  if (!trimmed) return undefined;
+  if (!trimmed.startsWith(SLACK_WEBHOOK_PREFIX) || trimmed.length <= SLACK_WEBHOOK_PREFIX.length) {
+    return `Slack webhook URL must start with ${SLACK_WEBHOOK_PREFIX}`;
+  }
+  return undefined;
+}
+
+/**
+ * Normalizes the Devvit select setting value into a deduplicated list of alert channels.
+ * Falls back to ["modmail"] if empty or invalid.
+ */
+export function resolveAlertChannels(value: unknown): AlertChannel[] {
+  const rawList = Array.isArray(value) ? value : typeof value === "string" ? [value] : [];
+  const resolved: AlertChannel[] = [];
+  for (const item of rawList) {
+    if (typeof item === "string" && VALID_CHANNELS.has(item as AlertChannel)) {
+      const channel = item as AlertChannel;
+      if (!resolved.includes(channel)) {
+        resolved.push(channel);
+      }
+    }
+  }
+  return resolved.length > 0 ? resolved : [...DEFAULT_ALERT_CHANNELS];
 }
 
 /**

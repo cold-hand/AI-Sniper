@@ -1,4 +1,4 @@
-import type { InspectionScore, ModmailAlert } from "../domain/types.js";
+import type { AlertChannel, AlertDecision, InspectionScore, PostSubmission } from "../domain/types.js";
 
 /**
  * Outbound port for scoring text via AI-Sniper.
@@ -9,10 +9,12 @@ export interface ScoringClientPort {
 }
 
 /**
- * Outbound port for sending moderator notifications via Reddit Modmail.
+ * Outbound port for delivering an AI-Sniper alert to a destination channel
+ * (e.g. Reddit Modmail, Discord webhook, or Slack webhook).
  */
-export interface ModmailPort {
-  sendNotification(subredditId: `t5_${string}`, alert: ModmailAlert): Promise<string>;
+export interface AlertNotifierPort {
+  readonly channel: AlertChannel;
+  notify(post: PostSubmission, score: InspectionScore, decision: AlertDecision): Promise<string>;
 }
 
 /**

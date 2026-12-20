@@ -34,3 +34,29 @@ export interface ModmailAlert {
   readonly subject: string;
   readonly bodyMarkdown: string;
 }
+
+export type AlertChannel = "modmail" | "discord" | "slack";
+
+export interface DiscordEmbedField {
+  readonly name: string;
+  readonly value: string;
+  readonly inline?: boolean;
+}
+
+export interface DiscordWebhookPayload {
+  readonly content: string;
+  readonly embeds: readonly [
+    {
+      readonly title: string;
+      readonly url: string;
+      readonly description: string;
+      readonly color: number;
+      readonly fields: readonly DiscordEmbedField[];
+    },
+  ];
+}
+
+export interface SlackWebhookPayload {
+  readonly text: string;
+  readonly blocks: readonly Record<string, unknown>[];
+}

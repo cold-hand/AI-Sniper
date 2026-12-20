@@ -11,6 +11,14 @@ Follows N-Tier + DDD + Inversion of Control:
 - `src/infrastructure/` — Concrete adapters (`aiSniperClient.ts`, `redditModmailAdapter.ts`).
 - `src/main.ts` — Devvit composition root (`PostSubmit` trigger + app/installation settings).
 
+## Fetch Domains
+
+This app declares three outbound HTTP domains in `devvit.json`:
+
+- `ai-sniper-gateway-abn9vxq1.ue.gateway.dev` — Private GCP API Gateway that receives only bare post text (`{"text": "..."}`, no usernames or metadata) and returns AI-detection scores.
+- `discord.com` — Optional Discord incoming webhook for moderator alerts when Discord is selected in subreddit settings.
+- `hooks.slack.com` — Optional Slack incoming webhook for moderator alerts when Slack is selected in subreddit settings.
+
 ## Local Verification
 
 ```powershell
@@ -35,7 +43,7 @@ npm --prefix devvit run typecheck
    > On first upload, Reddit will queue `ai-sniper-gateway-abn9vxq1.ue.gateway.dev` (from `devvit.json`) for external HTTP domain approval (typically 1–2 business days).
 3. **Set your GCP API Gateway key as a secret app setting** (never stored in code):
    ```powershell
-   devvit settings set aiSniperApiKey "<YOUR_GCP_API_KEY>"
+   devvit settings set aiSniperApiKey
    ```
 4. **Install on your subreddit:**
    ```powershell
