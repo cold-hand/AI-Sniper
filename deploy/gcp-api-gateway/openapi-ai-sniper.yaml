@@ -30,7 +30,7 @@ produces:
 x-google-backend:
   # CONSTANT_ADDRESS: the gateway forwards to exactly this URL+path,
   # independent of the request path seen by clients.
-  address: https://peripheral-luxury-roots-vacations.trycloudflare.com/ensemble/inspect
+  address: https://ai-sniper.mus.black/ensemble/inspect
   path_translation: CONSTANT_ADDRESS
   protocol: http/1.1
   deadline: 30.0
