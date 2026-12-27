@@ -24,11 +24,22 @@ const AI_SNIPER_API_KEY = process.env.AI_SNIPER_API_KEY || '';
 const POLL_INTERVAL_MS = Math.max(10, Number(process.env.POLL_INTERVAL_S || 60)) * 1000;
 const MIN_WORDS = Math.max(1, Number(process.env.MIN_WORDS || 100));
 // NordVPN SOCKS5 proxy (service credentials, not account login). Key names match what's in bot/.env.
-const PROXY_HOST = (process.env.NORDVPN_SOCKS5_PROXY_HOST || '').trim();
-const PROXY_PORT = (process.env.NORDVPN_SOCKS5_PROXY_PORT || '1080').trim();
-const PROXY_USER = (process.env.NORD_VPN_SERVICE_CREDENTIIALS_USERNAME || process.env.NORDVPN_SERVICE_CREDENTIIALS_USERNAME || '').trim();
-const PROXY_PASS = (process.env.NORD_VPN_SERVICE_CREDENTIIALS_PASSWORD || process.env.NORDVPN_SERVICE_CREDENTIIALS_PASSWORD || '').trim();
+// Webshare (or NordVPN SOCKS5) proxy. Webshare keys take precedence; NORD_* kept as fallback.
+const PROXY_HOST = (process.env.WEBSHARE_PROXY_HOST || process.env.NORDVPN_SOCKS5_PROXY_HOST || '').trim();
+const PROXY_PORT = (process.env.WEBSHARE_PROXY_PORT || process.env.NORDVPN_SOCKS5_PROXY_PORT || '1080').trim();
+const USING_WEBSHARE = Boolean((process.env.WEBSHARE_PROXY_HOST || '').trim());
+const NORD_ENABLED = !USING_WEBSHARE && Boolean(
+  (process.env.NORDVPN_SOCKS5_PROXY_HOST || '').trim() &&
+  (process.env.NORD_VPN_SERVICE_CREDENTIIALS_USERNAME || '').trim() &&
+  (process.env.NORD_VPN_SERVICE_CREDENTIIALS_PASSWORD || '').trim()
+);
+const RELAY_HOST = '127.0.0.1';
+const RELAY_PORT = Number(process.env.RELAY_PORT || 8978);
+const PROXY_USER = (process.env.WEBSHARE_PROXY_USERNAME || process.env.NORD_VPN_SERVICE_CREDENTIIALS_USERNAME || process.env.NORDVPN_SERVICE_CREDENTIIALS_USERNAME || '').trim();
+const PROXY_PASS = (process.env.WEBSHARE_PROXY_PASSWORD || process.env.NORD_VPN_SERVICE_CREDENTIIALS_PASSWORD || process.env.NORDVPN_SERVICE_CREDENTIIALS_PASSWORD || '').trim();
 const PROXY_ENABLED = Boolean(PROXY_HOST && PROXY_USER && PROXY_PASS);
+// Webshare free tier speaks HTTP CONNECT; NordVPN SOCKS5 speaks SOCKS5. Override with PROXY_SCHEME if needed.
+const PROXY_SCHEME = (process.env.PROXY_SCHEME || (USING_WEBSHARE ? 'http' : 'socks5')).trim();
 const DISCORD_WEBHOOK_URL = (process.env.DISCORD_WEBHOOK_URL || '').trim();
 const AI_SNIPER_THRESHOLD = Number(process.env.AI_SNIPER_THRESHOLD || 50);
 const USER_AGENT =
@@ -57,12 +68,97 @@ function saveLastPost(url, file = STATE_FILE) {
 let previousPostUrl = loadLastPost();
 let browser = null;
 
-async function getBrowser() {
-  if (!browser || !browser.connected) {
-    const args = ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'];
-    if (PROXY_ENABLED) args.push(`--proxy-server=socks5://${PROXY_HOST}:${PROXY_PORT}`);
-    browser = await puppeteer.launch({ headless: true, args });
+const pathMod = path; // path is the module name used above
+
+let relayChild = null;
+
+function probeRelay() {
+  return new Promise((resolve) => {
+    const sock = new (require('net').Socket)();
+    sock.setTimeout(1500);
+    sock.once('connect', () => { sock.destroy(); resolve(true); });
+    sock.once('timeout', () => { sock.destroy(); resolve(false); });
+    sock.once('error', () => resolve(false));
+    sock.connect(RELAY_PORT, RELAY_HOST);
+  });
+}
+
+async function ensureRelay() {
+  if (await probeRelay()) return true;
+  const { spawn } = require('child_process');
+  const repoRoot = pathMod.join(__dirname, '..', '..');
+  const venvPython = pathMod.join(repoRoot, '.venv', 'Scripts', 'python.exe');
+  const python = fs.existsSync(venvPython) ? venvPython : 'python';
+  relayChild = spawn(python, [pathMod.join(__dirname, 'nord-relay.py')], {
+    env: { ...process.env, RELAY_PORT: String(RELAY_PORT) },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  relayChild.stdout.on('data', (d) => process.stdout.write(`[relay] ${d}`));
+  relayChild.stderr.on('data', (d) => process.stderr.write(`[relay] ${d}`));
+  relayChild.on('exit', (code) => { if (code !== 0 && code !== null) console.error(`[relay] exited with code ${code}`); });
+  for (let i = 0; i < 40; i++) {
+    await new Promise((r) => setTimeout(r, 250));
+    if (await probeRelay()) return true;
   }
+  throw new Error('nord-relay did not start on 127.0.0.1:' + RELAY_PORT);
+}
+
+const { execFileSync } = require('child_process');
+
+// Kill puppeteer Chrome processes whose parent is dead (orphaned by a hard kill).
+// Only targets Chrome with puppeteer's temp profile in its command line AND a dead parent,
+// so it can never touch a running bot's browser or the user's normal Chrome.
+function sweepOrphanedBrowsers() {
+  try {
+    const ps = "Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" | Where-Object { $_.CommandLine -match 'puppeteer_dev_chrome_profile' -and -not (Get-Process -Id $_.ParentProcessId -ErrorAction SilentlyContinue) } | Select-Object -ExpandProperty ProcessId";
+    const out = execFileSync('powershell.exe', ['-NoProfile', '-Command', ps], {
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 15000,
+    }).toString().trim();
+    if (!out) return;
+    for (const line of out.split(/\r?\n/)) {
+      const pid = Number(line.trim());
+      if (!Number.isInteger(pid)) continue;
+      console.log(`[startup] killing orphaned puppeteer browser pid=${pid}`);
+      try {
+        execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' });
+      } catch { /* already gone */ }
+    }
+  } catch (err) {
+    console.warn('[startup] orphan sweep skipped:', err.message);
+  }
+}
+
+let lastBrowserProxyState = null;
+
+const proxyConfigured = NORD_ENABLED || PROXY_ENABLED;
+let proxyDisabled = false; // set true at runtime if the proxy fails; fall back to direct
+function proxyActive() {
+  return proxyConfigured && !proxyDisabled;
+}
+
+async function closeBrowser() {
+  if (browser) {
+    await browser.close().catch(() => {});
+    browser = null;
+  }
+}
+
+async function getBrowser() {
+  const wantProxy = proxyActive();
+  if (browser && browser.connected && lastBrowserProxyState === wantProxy) return browser;
+  await closeBrowser(); // proxy on/off changed or browser died — relaunch with correct args
+  const args = ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'];
+  if (wantProxy) {
+    if (NORD_ENABLED) {
+      await ensureRelay();
+      args.push(`--proxy-server=http://${RELAY_HOST}:${RELAY_PORT}`);
+    } else {
+      args.push(`--proxy-server=${PROXY_SCHEME}://${PROXY_HOST}:${PROXY_PORT}`);
+    }
+  }
+  browser = await puppeteer.launch({ headless: true, args });
+  lastBrowserProxyState = wantProxy;
   return browser;
 }
 
@@ -71,8 +167,11 @@ async function fetchHtml(url, waitSelector) {
   const page = await b.newPage();
   try {
     await page.setUserAgent(USER_AGENT);
-    if (PROXY_ENABLED) await page.authenticate({ username: PROXY_USER, password: PROXY_PASS });
+    if (PROXY_ENABLED && !NORD_ENABLED && proxyActive()) await page.authenticate({ username: PROXY_USER, password: PROXY_PASS });
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 45000 });
+    if (page.url().startsWith('chrome-error://')) {
+      throw new Error(`navigation failed (${page.url()})`);
+    }
     if (waitSelector) {
       try {
         await page.waitForSelector(waitSelector, { timeout: 20000 });
@@ -84,6 +183,33 @@ async function fetchHtml(url, waitSelector) {
   } finally {
     await page.close();
   }
+}
+
+async function fetchWithFallback(url, waitSelector) {
+  try {
+    return await fetchHtml(url, waitSelector);
+  } catch (err) {
+    if (proxyActive()) {
+      proxyDisabled = true;
+      await closeBrowser();
+      console.warn(`[proxy] FAILED (${err.message}) — falling back to direct connection for the rest of this run`);
+      return fetchHtml(url, waitSelector);
+    }
+    throw err;
+  }
+}
+
+function extractPostInfo(listingHtml) {
+  const $ = cheerio.load(listingHtml);
+  // Parent shreddit element (<shreddit-feed>) -> first <article> within it
+  let article = $('shreddit-feed').find('article').first();
+  if (!article.length) article = $('article').first(); // fallback
+  const link = article.find('a[slot="full-post-link"]').first();
+  const href = (link.length ? link : article.find('a').first()).attr('href') || null;
+  const post = article.find('shreddit-post').first();
+  const postType = post.attr('post-type') || null;
+  const postTitle = post.attr('post-title') || null;
+  return { href, postType, postTitle };
 }
 
 function extractFirstPostHref(listingHtml) {
@@ -157,6 +283,36 @@ function buildDiscordPayload({ postUrl, postTitle, text, result }) {
   };
 }
 
+function buildEmptyPostPayload({ postUrl, postTitle, detail }) {
+  return {
+    username: 'AI-Sniper',
+    embeds: [
+      {
+        title: `Empty post in r/${SUBREDDIT} — remove?`,
+        url: postUrl,
+        color: 0xe67e22,
+        fields: [
+          { name: 'Post', value: (postTitle || postUrl).slice(0, 1024) },
+          { name: 'Why', value: detail || 'No selftext/body content.' },
+        ],
+      },
+    ],
+  };
+}
+
+async function reportEmptyPost(postUrl, postTitle, detail) {
+  if (!DISCORD_WEBHOOK_URL) {
+    console.warn('[discord] empty post flagged but DISCORD_WEBHOOK_URL is not set; skipping alert.');
+    return;
+  }
+  try {
+    await sendDiscordAlert(buildEmptyPostPayload({ postUrl, postTitle, detail }));
+    console.log('[discord] empty-post alert sent.');
+  } catch (err) {
+    console.error('[discord] empty-post alert failed:', err.message);
+  }
+}
+
 async function sendDiscordAlert(payload) {
   const res = await fetch(DISCORD_WEBHOOK_URL, {
     method: 'POST',
@@ -189,8 +345,8 @@ async function pollOnce() {
   const listingUrl = `https://www.reddit.com/r/${SUBREDDIT}/new`;
   console.log(`[poll] ${new Date().toISOString()} fetching ${listingUrl}`);
 
-  const listingHtml = await fetchHtml(listingUrl, 'article');
-  const href = extractFirstPostHref(listingHtml);
+  const listingHtml = await fetchWithFallback(listingUrl, 'article');
+  const { href, postType, postTitle } = extractPostInfo(listingHtml);
   if (!href) {
     console.warn('[poll] no article found on listing page (layout may have changed or Reddit blocked the request)');
     return;
@@ -202,10 +358,23 @@ async function pollOnce() {
     return;
   }
 
+  // Non-self posts (link/image/video) have no selftext; skip without opening the post page
+  if (postType && postType !== 'text') {
+    console.log(`[poll] skipping new ${postType} post (no selftext): ${postUrl}`);
+    previousPostUrl = postUrl;
+    try {
+      saveLastPost(postUrl);
+    } catch (err) {
+      console.error('[state] failed to persist last post:', err.message);
+    }
+    await reportEmptyPost(postUrl, postTitle, `Post type "${postType}" — no selftext. Flagging for removal.`);
+    return;
+  }
+
   console.log(`[poll] new post detected: ${postUrl}`);
-  const postHtml = await fetchHtml(postUrl, 'shreddit-post-text-body');
+  const postHtml = await fetchWithFallback(postUrl, 'shreddit-post-text-body');
   const text = extractPostText(postHtml);
-  const postTitle = extractPostTitle(postHtml);
+  const postPageTitle = extractPostTitle(postHtml) || postTitle;
 
   previousPostUrl = postUrl; // mark seen even if empty/scoring fails, so we don't rescan forever
   try {
@@ -215,7 +384,8 @@ async function pollOnce() {
   }
 
   if (!text) {
-    console.warn('[poll] post has no selftext (link/image post?); skipping AI-Sniper.');
+    console.warn('[poll] post has no selftext (link/image post?); flagging as empty.');
+    await reportEmptyPost(postUrl, postPageTitle, 'No selftext/body content after loading the post page. Flagging for removal.');
     return;
   }
 
@@ -233,7 +403,7 @@ async function pollOnce() {
     if (shouldFlag(result)) {
       if (DISCORD_WEBHOOK_URL) {
         try {
-          await sendDiscordAlert(buildDiscordPayload({ postUrl, postTitle, text, result }));
+          await sendDiscordAlert(buildDiscordPayload({ postUrl, postTitle: postPageTitle, text, result }));
           console.log('[discord] alert sent.');
         } catch (err) {
           console.error('[discord] alert failed:', err.message);
@@ -250,7 +420,9 @@ async function pollOnce() {
 }
 
 async function main() {
-  console.log(`AI-Sniper JS bot started for r/${SUBREDDIT} (every ${POLL_INTERVAL_MS / 1000}s, endpoint=${AI_SNIPER_ENDPOINT}, proxy=${PROXY_ENABLED ? `socks5://${PROXY_HOST}:${PROXY_PORT}` : 'off'})`);
+  sweepOrphanedBrowsers();
+  const proxyDesc = NORD_ENABLED ? `ON (socks5 via local relay -> ${(process.env.NORDVPN_SOCKS5_PROXY_HOST || '').trim()})` : PROXY_ENABLED ? `ON (${PROXY_SCHEME}://${PROXY_HOST}:${PROXY_PORT})` : 'OFF (direct connection)';
+  console.log(`AI-Sniper JS bot started for r/${SUBREDDIT} (every ${POLL_INTERVAL_MS / 1000}s, endpoint=${AI_SNIPER_ENDPOINT}, proxy=${proxyDesc})`);
   if (previousPostUrl) console.log(`[state] resuming; last seen post: ${previousPostUrl}`);
   // Prime previousPostUrl so we don't score the current top post on startup? No — user asked to check the first new post; score on change only.
   // eslint-disable-next-line no-constant-condition
@@ -264,13 +436,22 @@ async function main() {
   }
 }
 
-process.on('SIGINT', async () => {
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
+async function shutdown() {
+  const pid = browser && browser.process && browser.process() ? browser.process().pid : null;
   if (browser) await browser.close().catch(() => {});
+  if (pid) {
+    try {
+      execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' });
+    } catch { /* already gone */ }
+  }
+  if (relayChild) relayChild.kill();
   process.exit(0);
-});
+}
 
 if (require.main === module) {
   main();
 }
 
-module.exports = { shouldFlag, formatResultSummary, buildDiscordPayload, extractFirstPostHref, extractPostText, extractPostTitle, absolutize, loadLastPost, saveLastPost, countWords };
+module.exports = { shouldFlag, formatResultSummary, buildDiscordPayload, buildEmptyPostPayload, extractFirstPostHref, extractPostInfo, extractPostText, extractPostTitle, absolutize, loadLastPost, saveLastPost, countWords };

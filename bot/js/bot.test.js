@@ -111,3 +111,25 @@ test('formatResultSummary keeps only ai_likelihood, verdict, and optional estima
     verdict: 'unlikely',
   });
 });
+
+test('extractPostInfo returns href and postType', () => {
+  const html = `<shreddit-feed>
+    <article><shreddit-post post-type="image" permalink="/r/x/comments/1/a/"></shreddit-post>
+      <a slot="full-post-link" href="/r/x/comments/1/a/"></a></article>
+  </shreddit-feed>`;
+  const { extractPostInfo } = require('./bot');
+  const info = extractPostInfo(html);
+  assert.strictEqual(info.href, '/r/x/comments/1/a/');
+  assert.strictEqual(info.postType, 'image');
+  const noType = extractPostInfo('<shreddit-feed><article><a href="/r/x/2"></a></article></shreddit-feed>');
+  assert.strictEqual(noType.postType, null);
+});
+
+test('buildEmptyPostPayload flags post for removal without AI scores', () => {
+  const { buildEmptyPostPayload } = require('./bot');
+  const p = buildEmptyPostPayload({ postUrl: 'https://www.reddit.com/r/x/1', postTitle: 'My title', detail: 'Post type "image" — no selftext.' });
+  assert.match(p.embeds[0].title, /Empty post/);
+  assert.strictEqual(p.embeds[0].url, 'https://www.reddit.com/r/x/1');
+  assert.match(p.embeds[0].fields[1].value, /image/);
+  assert.strictEqual(p.embeds[0].fields[0].value, 'My title');
+});
