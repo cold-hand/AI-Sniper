@@ -162,7 +162,7 @@ async function getBrowser() {
   return browser;
 }
 
-async function fetchHtml(url, waitSelector) {
+async function fetchHtml(url, waitSelector, waitTimeout = 20000) {
   const b = await getBrowser();
   const page = await b.newPage();
   try {
@@ -174,7 +174,7 @@ async function fetchHtml(url, waitSelector) {
     }
     if (waitSelector) {
       try {
-        await page.waitForSelector(waitSelector, { timeout: 20000 });
+        await page.waitForSelector(waitSelector, { timeout: waitTimeout });
       } catch {
         console.warn(`[fetch] timed out waiting for ${waitSelector} on ${url}`);
       }
@@ -185,15 +185,15 @@ async function fetchHtml(url, waitSelector) {
   }
 }
 
-async function fetchWithFallback(url, waitSelector) {
+async function fetchWithFallback(url, waitSelector, waitTimeout) {
   try {
-    return await fetchHtml(url, waitSelector);
+    return await fetchHtml(url, waitSelector, waitTimeout);
   } catch (err) {
     if (proxyActive()) {
       proxyDisabled = true;
       await closeBrowser();
       console.warn(`[proxy] FAILED (${err.message}) — falling back to direct connection for the rest of this run`);
-      return fetchHtml(url, waitSelector);
+      return fetchHtml(url, waitSelector, waitTimeout);
     }
     throw err;
   }
@@ -358,21 +358,9 @@ async function pollOnce() {
     return;
   }
 
-  // Non-self posts (link/image/video) have no selftext; skip without opening the post page
-  if (postType && postType !== 'text') {
-    console.log(`[poll] skipping new ${postType} post (no selftext): ${postUrl}`);
-    previousPostUrl = postUrl;
-    try {
-      saveLastPost(postUrl);
-    } catch (err) {
-      console.error('[state] failed to persist last post:', err.message);
-    }
-    await reportEmptyPost(postUrl, postTitle, `Post type "${postType}" — no selftext. Flagging for removal.`);
-    return;
-  }
-
-  console.log(`[poll] new post detected: ${postUrl}`);
-  const postHtml = await fetchWithFallback(postUrl, 'shreddit-post-text-body');
+  console.log(`[poll] new post detected: ${postUrl}${postType ? ` (type: ${postType})` : ''}`);
+  // Empty posts never render shreddit-post-text-body; don't wait the full timeout for them
+  const postHtml = await fetchWithFallback(postUrl, 'shreddit-post-text-body', 8000);
   const text = extractPostText(postHtml);
   const postPageTitle = extractPostTitle(postHtml) || postTitle;
 
