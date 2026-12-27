@@ -1,0 +1,113 @@
+const test = require('node:test');
+const assert = require('node:assert');
+const {
+  shouldFlag,
+  buildDiscordPayload,
+  extractFirstPostHref,
+  extractPostText,
+  absolutize,
+  loadLastPost,
+  saveLastPost,
+} = require('./bot');
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+test('shouldFlag flags at and above threshold', () => {
+  assert.strictEqual(shouldFlag({ ai_likelihood: 50 }, 50), true);
+  assert.strictEqual(shouldFlag({ ai_likelihood: 71.7 }, 50), true);
+  assert.strictEqual(shouldFlag({ ai_likelihood: 49.9 }, 50), false);
+});
+
+test('shouldFlag rejects missing/invalid scores', () => {
+  assert.strictEqual(shouldFlag({}, 50), false);
+  assert.strictEqual(shouldFlag({ ai_likelihood: 'nope' }, 50), false);
+  assert.strictEqual(shouldFlag(null, 50), false);
+});
+
+test('buildDiscordPayload includes score, verdict, url and truncates long text', () => {
+  const longText = 'x'.repeat(500);
+  const payload = buildDiscordPayload({
+    postUrl: 'https://www.reddit.com/r/test/comments/abc/t/',
+    postTitle: 'Hello',
+    text: longText,
+    result: { ai_likelihood: 73.25, verdict: 'likely', estimated_ai_share: 30.5 },
+  });
+  const embed = payload.embeds[0];
+  assert.match(embed.title, /73\.3% AI/);
+  assert.strictEqual(embed.url, 'https://www.reddit.com/r/test/comments/abc/t/');
+  assert.strictEqual(embed.fields[0].value, 'Hello');
+  assert.strictEqual(embed.fields[1].value, 'likely');
+  assert.strictEqual(embed.fields[3].value.length, 301); // 300 chars + ellipsis
+});
+
+test('buildDiscordPayload handles missing estimated_ai_share and short text', () => {
+  const payload = buildDiscordPayload({
+    postUrl: 'https://example.com',
+    postTitle: '',
+    text: 'short',
+    result: { ai_likelihood: 90, verdict: 'likely' },
+  });
+  assert.strictEqual(payload.embeds[0].fields[2].value, 'n/a');
+  assert.strictEqual(payload.embeds[0].fields[0].value, 'https://example.com'); // falls back to url
+  assert.strictEqual(payload.embeds[0].fields[3].value, 'short');
+});
+
+test('extractFirstPostHref reads first article link inside shreddit-feed', () => {
+  const html = `<shreddit-feed>
+    <article><a slot="full-post-link" href="/r/x/comments/1/a/"></a></article>
+    <article><a slot="full-post-link" href="/r/x/comments/2/b/"></a></article>
+  </shreddit-feed>`;
+  assert.strictEqual(extractFirstPostHref(html), '/r/x/comments/1/a/');
+  assert.strictEqual(extractFirstPostHref('<div>nothing</div>'), null);
+});
+
+test('extractPostText joins paragraphs from shreddit-post-text-body', () => {
+  const html = `<shreddit-post-text-body><div><p> First. </p><p>Second.</p><p>  </p></div></shreddit-post-text-body>`;
+  assert.strictEqual(extractPostText(html), 'First.\n\nSecond.');
+  assert.strictEqual(extractPostText('<p>outside</p>'), '');
+});
+
+test('absolutize resolves relative hrefs', () => {
+  assert.strictEqual(absolutize('/r/x/comments/1/a/'), 'https://www.reddit.com/r/x/comments/1/a/');
+  assert.strictEqual(absolutize('https://reddit.com/abc'), 'https://reddit.com/abc');
+  assert.strictEqual(absolutize(null), null);
+});
+
+test('saveLastPost/loadLastPost roundtrip', () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ais-')), '.last-post');
+  assert.strictEqual(loadLastPost(file), null); // missing file -> null
+  saveLastPost('https://www.reddit.com/r/test/comments/abc/x/', file);
+  assert.strictEqual(loadLastPost(file), 'https://www.reddit.com/r/test/comments/abc/x/');
+});
+
+test('countWords counts whitespace-separated words', () => {
+  const { countWords } = require('./bot');
+  assert.strictEqual(countWords(''), 0);
+  assert.strictEqual(countWords('   '), 0);
+  assert.strictEqual(countWords('one two  three\nfour'), 4);
+  assert.strictEqual(countWords('a '.repeat(99)), 99);
+  assert.strictEqual(countWords('a '.repeat(100)), 100);
+});
+
+test('formatResultSummary keeps only ai_likelihood, verdict, and optional estimated_ai_share', () => {
+  const { formatResultSummary } = require('./bot');
+  const full = {
+    ai_likelihood: 71.7,
+    verdict: 'likely',
+    estimated_ai_share: 28.7,
+    layer_scores: { binoculars: 0.985 },
+    sentence_scores: [{ text: 'long', score: 0.5 }],
+    review_policy: { flag_for_review: false },
+  };
+  assert.deepStrictEqual(formatResultSummary(full), {
+    ai_likelihood: 71.7,
+    verdict: 'likely',
+    estimated_ai_share: 28.7,
+  });
+  assert.deepStrictEqual(formatResultSummary({ ai_likelihood: 20, verdict: 'unlikely' }), {
+    ai_likelihood: 20,
+    verdict: 'unlikely',
+  });
+});
