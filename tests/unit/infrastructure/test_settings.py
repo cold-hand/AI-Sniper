@@ -58,12 +58,12 @@ def test_load_in_4bit_accepts_false_variants(monkeypatch: pytest.MonkeyPatch):
     assert Settings.from_env().load_in_4bit is False
 
 
-def test_llm_judge_defaults_enable_qwen_instruct(monkeypatch: pytest.MonkeyPatch):
+def test_llm_judge_defaults_enable_cloud_model(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("ENABLE_LLM_JUDGE", raising=False)
     monkeypatch.delenv("OLLAMA_JUDGE_MODEL", raising=False)
     settings = Settings.from_env()
     assert settings.enable_llm_judge is True
-    assert settings.ollama_judge_model == "qwen2.5:3b-instruct"
+    assert settings.ollama_judge_model == "glm-5.3-flash:cloud"
 
 
 def test_llm_judge_toggle_and_model_env_overrides(monkeypatch: pytest.MonkeyPatch):

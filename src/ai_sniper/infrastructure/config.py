@@ -71,7 +71,7 @@ class Settings:
     desklib_window_stride: int = 512
     ensemble_weights_path: str = "config/ensemble_weights.json"
     enable_llm_judge: bool = True
-    ollama_judge_model: str = "qwen2.5:3b-instruct"
+    ollama_judge_model: str = "glm-5.3-flash:cloud"
     enable_zerogpt: bool = False
     zerogpt_api_key: str | None = None
     zerogpt_url: str = "https://api.zerogpt.com"
@@ -115,7 +115,7 @@ class Settings:
             desklib_window_stride=max(1, int(env.get("DESKLIB_WINDOW_STRIDE", "512"))),
             ensemble_weights_path=env.get("ENSEMBLE_WEIGHTS_PATH", "config/ensemble_weights.json"),
             enable_llm_judge=_env_flag("ENABLE_LLM_JUDGE", default=True),
-            ollama_judge_model=env.get("OLLAMA_JUDGE_MODEL", "qwen2.5:3b-instruct"),
+            ollama_judge_model=env.get("OLLAMA_JUDGE_MODEL", "glm-5.3-flash:cloud"),
             enable_zerogpt=_env_flag("ZERO_GPT_ENABLED"),
             zerogpt_api_key=env.get("ZERO_GPT_API_KEY") or None,
             zerogpt_url=env.get("ZERO_GPT_URL", "https://api.zerogpt.com"),

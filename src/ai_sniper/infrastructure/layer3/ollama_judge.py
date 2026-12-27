@@ -20,7 +20,7 @@ from ai_sniper.domain.layer1 import DetectionMethod
 
 SCORE_MIN = 1.0
 SCORE_MAX = 5.0
-MAX_RESPONSE_TOKENS = 300
+MAX_RESPONSE_TOKENS = 1024
 
 _SYSTEM_PROMPT = (
     "You are a strict forensic literary critic scoring prose for synthetic authorship. "

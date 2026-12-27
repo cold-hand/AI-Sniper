@@ -85,16 +85,18 @@ class OllamaClient:
             raise OllamaError(f"Ollama rejected the scoring request: {body['error']}")
         return body
 
-    def chat_json(self, model: str, messages: list[dict[str, str]], *, num_predict: int = 300) -> dict[str, Any]:
+    def chat_json(self, model: str, messages: list[dict[str, str]], *, num_predict: int = 1024) -> dict[str, Any]:
         """Chat completion with forced JSON output (layer-3 judge).
 
-        temperature 0 + format json: deterministic structured rubric scores.
+        temperature 0 + format json + think=False: deterministic structured rubric scores
+        even on reasoning/thinking cloud models (e.g. glm-5.3-flash:cloud).
         """
         payload: dict[str, Any] = {
             "model": model,
             "messages": messages,
             "stream": False,
             "format": "json",
+            "think": False,
             "keep_alive": self._keep_alive,
             "options": {
                 "temperature": 0.0,

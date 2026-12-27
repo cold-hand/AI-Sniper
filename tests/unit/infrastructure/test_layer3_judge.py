@@ -69,7 +69,7 @@ def test_sends_model_messages_and_token_cap():
     judge.inspect("the text under review")
     (call,) = chat.calls
     assert call["model"] == "qwen2.5:3b-instruct"
-    assert call["num_predict"] == 300
+    assert call["num_predict"] == 1024
     roles = [message["role"] for message in call["messages"]]
     assert roles == ["system", "user"]
     user_text = call["messages"][1]["content"]
@@ -95,8 +95,9 @@ def test_real_client_sends_json_format_and_zero_temperature():
     assert seen["path"] == "/api/chat"
     body = seen["body"]
     assert body["format"] == "json"
+    assert body["think"] is False
     assert body["options"]["temperature"] == 0.0
-    assert body["options"]["num_predict"] == 300
+    assert body["options"]["num_predict"] == 1024
     assert body["stream"] is False
     assert [m["role"] for m in body["messages"]] == ["system", "user"]
 

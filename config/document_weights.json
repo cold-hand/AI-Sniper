@@ -9,15 +9,15 @@
     "llm_judge",
     "llm_judge_specificity"
   ],
-  "bias": -0.11733768218397764,
+  "bias": -2.9379285769000516,
   "weights": {
-    "window_logit_mean": 0.1140402322489954,
-    "window_logit_p90": 0.1422883729883524,
+    "window_logit_mean": 0.0,
+    "window_logit_p90": 0.18180548292748155,
     "window_logit_std": 0.0,
-    "estimated_ai_share": 0.01330524019626313,
-    "binoculars": -0.20527796591946174,
+    "estimated_ai_share": 0.0,
+    "binoculars": 0.0,
     "stylometry": 0.0,
-    "llm_judge": 0.0,
+    "llm_judge": 1.2836841602579786,
     "llm_judge_specificity": 0.0
   }
 }
