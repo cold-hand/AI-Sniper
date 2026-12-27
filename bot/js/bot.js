@@ -167,6 +167,17 @@ async function fetchHtml(url, waitSelector, waitTimeout = 20000) {
   const page = await b.newPage();
   try {
     await page.setUserAgent(USER_AGENT);
+    // Block heavy subresources: each Chrome request = one SOCKS5 CONNECT+auth to Nord,
+    // and bursty parallel connects get rejected ("upstream rejected credentials").
+    await page.setRequestInterception(true);
+    page.on('request', (req) => {
+      const t = req.resourceType();
+      if (t === 'image' || t === 'media' || t === 'font' || t === 'stylesheet') {
+        req.abort().catch(() => {});
+      } else {
+        req.continue().catch(() => {});
+      }
+    });
     if (PROXY_ENABLED && !NORD_ENABLED && proxyActive()) await page.authenticate({ username: PROXY_USER, password: PROXY_PASS });
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 45000 });
     if (page.url().startsWith('chrome-error://')) {
