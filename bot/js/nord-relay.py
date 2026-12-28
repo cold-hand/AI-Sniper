@@ -20,7 +20,7 @@ UPSTREAM_USER = os.environ["NORD_VPN_SERVICE_CREDENTIIALS_USERNAME"].strip().enc
 UPSTREAM_PASS = os.environ["NORD_VPN_SERVICE_CREDENTIIALS_PASSWORD"].strip().encode()
 
 # Only forward to Reddit domains; anything else is refused so the relay can't be abused
-ALLOWED_SUFFIXES = ("reddit.com", "redditstatic.com", "redditmedia.com", "redd.it")
+ALLOWED_SUFFIXES = ("reddit.com", "redditstatic.com", "redditmedia.com", "redd.it", "zerogpt.com")
 
 def host_allowed(host):
     host = host.lower().rstrip(".")
