@@ -359,16 +359,35 @@ function formatResultSummary(result) {
     ai_likelihood: result.ai_likelihood,
     verdict: result.verdict,
   };
-  if (result.estimated_ai_share !== undefined) {
-    summary.estimated_ai_share = result.estimated_ai_share;
+  if (result.layer_scores && typeof result.layer_scores === 'object') {
+    summary.layer_scores = Object.fromEntries(
+      Object.entries(result.layer_scores).map(([k, v]) => [k, typeof v === 'number' ? Number(v.toFixed(3)) : v])
+    );
   }
+  if (result.judge_reasoning) summary.judge_reasoning = result.judge_reasoning;
   return summary;
+}
+
+function formatLayerScores(scores) {
+  if (!scores || typeof scores !== 'object' || !Object.keys(scores).length) return 'n/a';
+  return Object.entries(scores)
+    .map(([k, v]) => `${k}: ${typeof v === 'number' ? v.toFixed(2) : v}`)
+    .join('\n')
+    .slice(0, 1024);
 }
 
 function buildDiscordPayload({ postUrl, postTitle, text, result }) {
   const score = Number(result.ai_likelihood);
-  const share = result.estimated_ai_share;
   const excerpt = text.length > 300 ? `${text.slice(0, 300)}…` : text;
+  const fields = [
+    { name: 'Post', value: (postTitle || postUrl).slice(0, 1024) },
+    { name: 'Verdict', value: String(result.verdict || 'unknown'), inline: true },
+    { name: 'Judge scores', value: formatLayerScores(result.layer_scores) },
+  ];
+  if (result.judge_reasoning) {
+    fields.push({ name: 'Judge reasoning', value: String(result.judge_reasoning).slice(0, 1024) });
+  }
+  fields.push({ name: 'Excerpt', value: excerpt });
   return {
     username: 'AI-Sniper',
     embeds: [
@@ -376,12 +395,7 @@ function buildDiscordPayload({ postUrl, postTitle, text, result }) {
         title: `Possible AI post in r/${SUBREDDIT} (${score.toFixed(1)}% AI)`,
         url: postUrl,
         color: 0xe74c3c,
-        fields: [
-          { name: 'Post', value: (postTitle || postUrl).slice(0, 1024) },
-          { name: 'Verdict', value: String(result.verdict || 'unknown'), inline: true },
-          { name: 'Est. AI share', value: share == null ? 'n/a' : `${Number(share).toFixed(1)}%`, inline: true },
-          { name: 'Excerpt', value: excerpt },
-        ],
+        fields,
       },
     ],
   };

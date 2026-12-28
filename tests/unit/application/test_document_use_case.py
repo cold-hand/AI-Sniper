@@ -37,8 +37,8 @@ class FakeJudge:
     def inspect(self, text: str) -> float:
         return self.inspect_rich(text)[0]
 
-    def inspect_rich(self, text: str) -> tuple[float, float]:
-        return 4.5, 2.0
+    def inspect_rich(self, text: str) -> tuple[float, float, str]:
+        return 4.5, 2.0, "fake judge reason"
 
 
 def make_scorer():
@@ -154,8 +154,8 @@ def test_cloud_only_dual_judge_scores_both_rich_and_flags_on_likelihood():
         def inspect(self, text: str) -> float:
             return 4.6
 
-        def inspect_rich(self, text: str) -> tuple[float, float]:
-            return 4.6, 1.5
+        def inspect_rich(self, text: str) -> tuple[float, float, str]:
+            return 4.6, 1.5, "secondary reason"
 
     scorer = LogisticEnsembleScorer(
         bias=-10.4341,
@@ -174,6 +174,8 @@ def test_cloud_only_dual_judge_scores_both_rich_and_flags_on_likelihood():
     assert result.layer_scores["llm_judge_secondary_specificity"] == pytest.approx(1.5)
     assert result.estimated_ai_share == 0.0
     assert result.sentence_scores == []
+    assert "fake judge reason" in (result.judge_reasoning or "")
+    assert "secondary reason" in (result.judge_reasoning or "")
     assert result.window_config == {"mode": "cloud_only"}
     assert result.ai_likelihood > 65.0
     assert result.flag_for_review is True
@@ -188,8 +190,8 @@ def test_cloud_only_dual_judge_does_not_flag_low_likelihood():
         def inspect(self, text: str) -> float:
             return self._score
 
-        def inspect_rich(self, text: str) -> tuple[float, float]:
-            return self._score, 4.5
+        def inspect_rich(self, text: str) -> tuple[float, float, str]:
+            return self._score, 4.5, "fake reason"
 
     scorer = LogisticEnsembleScorer(
         bias=-10.4341,

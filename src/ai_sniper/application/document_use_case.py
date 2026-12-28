@@ -29,6 +29,7 @@ class DocumentResult:
     sentence_scores: list[dict[str, Any]] = field(default_factory=list)
     window_config: dict[str, Any] = field(default_factory=dict)
     review_policy: dict[str, Any] = field(default_factory=dict)
+    judge_reasoning: str | None = None
 
     @property
     def flag_for_review(self) -> bool:
@@ -38,12 +39,12 @@ class DocumentResult:
 LIKELY_REVIEW_THRESHOLD = 65.0
 
 
-def _score_method(name: str, method: DetectionMethod, text: str) -> dict[str, float]:
-    """Run one document method; judge adapters return (score, specificity)."""
+def _score_method(name: str, method: DetectionMethod, text: str) -> tuple[dict[str, float], str | None]:
+    """Run one document method; judge adapters return (score, specificity, reason)."""
     if name.startswith("llm_judge") and hasattr(method, "inspect_rich"):
-        score, specificity = method.inspect_rich(text)  # type: ignore[attr-defined]
-        return {name: score, f"{name}_specificity": specificity}
-    return {name: method.inspect(text)}
+        score, specificity, reason = method.inspect_rich(text)  # type: ignore[attr-defined]
+        return {name: score, f"{name}_specificity": specificity}, (reason or None)
+    return {name: method.inspect(text)}, None
 
 
 class InspectDocumentUseCase:
@@ -83,18 +84,25 @@ class InspectDocumentUseCase:
             window_config = {"mode": "cloud_only"}
 
         pending = [(name, method) for name, method in self._methods.items() if name not in layer_scores]
+        judge_reasons: dict[str, str] = {}
         if self._windowed is None and len(pending) > 1:
             with ThreadPoolExecutor(max_workers=len(pending)) as pool:
                 futures = [(name, pool.submit(_score_method, name, method, text)) for name, method in pending]
-                for _name, future in futures:
+                for name, future in futures:
                     try:
-                        layer_scores.update(future.result())
+                        scores_part, reason = future.result()
+                        layer_scores.update(scores_part)
+                        if reason:
+                            judge_reasons[name] = reason
                     except Exception:  # noqa: BLE001 - a dead layer must never 500 the ensemble
                         continue
         else:
             for name, method in pending:
                 try:
-                    layer_scores.update(_score_method(name, method, text))
+                    scores_part, reason = _score_method(name, method, text)
+                    layer_scores.update(scores_part)
+                    if reason:
+                        judge_reasons[name] = reason
                 except Exception:  # noqa: BLE001 - a dead layer must never 500 the ensemble
                     continue
 
@@ -125,6 +133,7 @@ class InspectDocumentUseCase:
                 ),
                 "likelihood_review_threshold": self._likelihood_review_threshold,
             }
+        judge_reasoning = "; ".join(f"{name}: {reason}" for name, reason in judge_reasons.items()) or None
         return DocumentResult(
             ai_likelihood=score.ai_likelihood,
             verdict=score.verdict,
@@ -133,4 +142,5 @@ class InspectDocumentUseCase:
             sentence_scores=sentence_scores,
             window_config=window_config,
             review_policy=review_policy,
+            judge_reasoning=judge_reasoning,
         )

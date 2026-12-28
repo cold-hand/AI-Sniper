@@ -30,3 +30,4 @@ class EnsembleResponse(BaseModel):
     sentence_scores: list[dict] | None = None
     window_config: dict | None = None
     review_policy: dict | None = None
+    judge_reasoning: str | None = None

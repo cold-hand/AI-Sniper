@@ -142,7 +142,8 @@ def test_model_override_is_forwarded():
 
 def test_coerces_numeric_string_scores():
     judge, _chat = make_judge(json.dumps({"score": "3.8", "specificity": "4.2", "reason": "r"}))
-    score, specificity = judge.inspect_rich("t")
+    score, specificity, reason = judge.inspect_rich("t")
+    assert reason == "r"
     assert score == 3.8
     assert specificity == 4.2
 
@@ -155,7 +156,7 @@ def test_voting_judge_drops_two_furthest_outliers_and_tolerates_failures():
         make_judge(json.dumps({"score": s, "specificity": 3.0}))[0]
         for s in (3.1, 3.2, 3.2, 3.9, 4.1)
     ]
-    score, spec = VotingJudgeInspector(same_side).inspect_rich("t")
+    score, spec, _reasons = VotingJudgeInspector(same_side).inspect_rich("t")
     assert score == pytest.approx((3.1 + 3.2 + 3.2) / 3.0)
     assert spec == pytest.approx(3.0)
 
@@ -171,7 +172,7 @@ def test_voting_judge_drops_two_furthest_outliers_and_tolerates_failures():
     j3, _ = make_judge(json.dumps({"score": 3.8, "specificity": 4.0}))
     bad = LlmJudgeInspector(client=ExplodingChat(), model="inkling-2-small:cloud")
     resilient = VotingJudgeInspector([j1, bad, j3])
-    assert resilient.inspect_rich("t") == (pytest.approx(3.25), pytest.approx(3.5))
+    assert resilient.inspect_rich("t")[:2] == (pytest.approx(3.25), pytest.approx(3.5))
 
     # All failing votes raise LlmJudgeUnavailableError
     all_bad = VotingJudgeInspector([bad, bad])

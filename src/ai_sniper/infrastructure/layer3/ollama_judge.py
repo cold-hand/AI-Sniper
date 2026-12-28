@@ -76,8 +76,8 @@ class LlmJudgeInspector(DetectionMethod):
     def inspect(self, text: str) -> float:
         return self.inspect_rich(text)[0]
 
-    def inspect_rich(self, text: str) -> tuple[float, float]:
-        """One Ollama call returning (authorship score, specificity score)."""
+    def inspect_rich(self, text: str) -> tuple[float, float, str]:
+        """One Ollama call returning (authorship score, specificity score, judge reason)."""
         messages = [
             {"role": "system", "content": _SYSTEM_PROMPT},
             {"role": "user", "content": _USER_RICH_TEMPLATE.format(text=text)},
@@ -89,7 +89,8 @@ class LlmJudgeInspector(DetectionMethod):
         payload = self._parse_payload(body)
         score = min(max(float(payload["score"]), SCORE_MIN), SCORE_MAX)
         specificity = _specificity_defaults(payload.get("specificity"))
-        return score, specificity
+        reason = str(payload.get("reason") or "").strip()[:500]
+        return score, specificity, reason
 
     def _parse_payload(self, body: Any) -> dict:
         content = ""
@@ -155,24 +156,28 @@ class VotingJudgeInspector(DetectionMethod):
     def inspect(self, text: str) -> float:
         return self.inspect_rich(text)[0]
 
-    def inspect_rich(self, text: str) -> tuple[float, float]:
+    def inspect_rich(self, text: str) -> tuple[float, float, str]:
         if len(self._judges) == 1:
             return self._judges[0].inspect_rich(text)
         scores: list[float] = []
         specificities: list[float] = []
+        reasons: list[str] = []
         last_error: Exception | None = None
         with ThreadPoolExecutor(max_workers=len(self._judges)) as pool:
             futures = [pool.submit(judge.inspect_rich, text) for judge in self._judges]
             for future in futures:
                 try:
-                    score, specificity = future.result()
+                    score, specificity, reason = future.result()
                     scores.append(score)
                     specificities.append(specificity)
+                    if reason:
+                        reasons.append(reason)
                 except Exception as error:  # noqa: BLE001 - tolerate isolated vote failures
                     last_error = error
         if not scores:
             raise LlmJudgeUnavailableError(f"all {len(self._judges)} judge votes failed: {last_error}") from last_error
-        return _consensus_average(scores), _consensus_average(specificities)
+        joined = " | ".join(dict.fromkeys(reasons))  # dedupe, keep order
+        return _consensus_average(scores), _consensus_average(specificities), joined
 
 
 _MAX_SPECIFICITY = 5.0

@@ -106,6 +106,7 @@ def inspect_ensemble(payload: EnsembleRequest, request: Request) -> EnsembleResp
                 sentence_scores=result.sentence_scores,
                 window_config=result.window_config,
                 review_policy=result.review_policy,
+                judge_reasoning=getattr(result, "judge_reasoning", None),
             )
         except RuntimeError:
             pass  # layer 4 unavailable - fall through to the classic ensemble

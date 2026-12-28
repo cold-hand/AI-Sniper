@@ -32,26 +32,37 @@ test('buildDiscordPayload includes score, verdict, url and truncates long text',
     postUrl: 'https://www.reddit.com/r/test/comments/abc/t/',
     postTitle: 'Hello',
     text: longText,
-    result: { ai_likelihood: 73.25, verdict: 'likely', estimated_ai_share: 30.5 },
+    result: {
+      ai_likelihood: 73.25,
+      verdict: 'likely',
+      layer_scores: { llm_judge: 4.2, llm_judge_secondary: 3.9 },
+      judge_reasoning: 'llm_judge: florid prose | llm_judge_secondary: uniform sentence lengths',
+    },
   });
   const embed = payload.embeds[0];
+  const byName = Object.fromEntries(embed.fields.map((f) => [f.name, f.value]));
   assert.match(embed.title, /73\.3% AI/);
   assert.strictEqual(embed.url, 'https://www.reddit.com/r/test/comments/abc/t/');
-  assert.strictEqual(embed.fields[0].value, 'Hello');
-  assert.strictEqual(embed.fields[1].value, 'likely');
-  assert.strictEqual(embed.fields[3].value.length, 301); // 300 chars + ellipsis
+  assert.strictEqual(byName['Post'], 'Hello');
+  assert.strictEqual(byName['Verdict'], 'likely');
+  assert.match(byName['Judge scores'], /llm_judge: 4\.20/);
+  assert.match(byName['Judge reasoning'], /uniform sentence lengths/);
+  assert.strictEqual(byName['Excerpt'].length, 301); // 300 chars + ellipsis
 });
 
-test('buildDiscordPayload handles missing estimated_ai_share and short text', () => {
+test('buildDiscordPayload omits reasoning field when absent and shows n/a scores', () => {
   const payload = buildDiscordPayload({
     postUrl: 'https://example.com',
     postTitle: '',
     text: 'short',
     result: { ai_likelihood: 90, verdict: 'likely' },
   });
-  assert.strictEqual(payload.embeds[0].fields[2].value, 'n/a');
-  assert.strictEqual(payload.embeds[0].fields[0].value, 'https://example.com'); // falls back to url
-  assert.strictEqual(payload.embeds[0].fields[3].value, 'short');
+  const names = payload.embeds[0].fields.map((f) => f.name);
+  assert.ok(!names.includes('Judge reasoning'));
+  const byName = Object.fromEntries(payload.embeds[0].fields.map((f) => [f.name, f.value]));
+  assert.strictEqual(byName['Judge scores'], 'n/a');
+  assert.strictEqual(byName['Post'], 'https://example.com'); // falls back to url
+  assert.strictEqual(byName['Excerpt'], 'short');
 });
 
 test('extractFirstPostHref reads first article link inside shreddit-feed', () => {
@@ -91,20 +102,21 @@ test('countWords counts whitespace-separated words', () => {
   assert.strictEqual(countWords('a '.repeat(100)), 100);
 });
 
-test('formatResultSummary keeps only ai_likelihood, verdict, and optional estimated_ai_share', () => {
+test('formatResultSummary keeps ai_likelihood, verdict, layer scores and reasoning', () => {
   const { formatResultSummary } = require('./bot');
   const full = {
     ai_likelihood: 71.7,
     verdict: 'likely',
-    estimated_ai_share: 28.7,
-    layer_scores: { binoculars: 0.985 },
+    judge_reasoning: 'llm_judge: florid',
+    layer_scores: { llm_judge: 0.985, llm_judge_specificity: 2.0 },
     sentence_scores: [{ text: 'long', score: 0.5 }],
     review_policy: { flag_for_review: false },
   };
   assert.deepStrictEqual(formatResultSummary(full), {
     ai_likelihood: 71.7,
     verdict: 'likely',
-    estimated_ai_share: 28.7,
+    layer_scores: { llm_judge: 0.985, llm_judge_specificity: 2 },
+    judge_reasoning: 'llm_judge: florid',
   });
   assert.deepStrictEqual(formatResultSummary({ ai_likelihood: 20, verdict: 'unlikely' }), {
     ai_likelihood: 20,

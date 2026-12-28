@@ -98,6 +98,7 @@ def test_ensemble_inspect_returns_calibrated_payload():
         "sentence_scores": None,
         "window_config": None,
         "review_policy": None,
+        "judge_reasoning": None,
     }
     assert ensemble.calls == ["some text"]
 
