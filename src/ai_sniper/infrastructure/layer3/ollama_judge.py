@@ -23,25 +23,30 @@ SCORE_MAX = 5.0
 MAX_RESPONSE_TOKENS = 1024
 
 _SYSTEM_PROMPT = (
-    "You are a strict forensic literary critic scoring prose for synthetic authorship. "
-    "1.0 = clearly organic human writing with natural imperfections (digressions, irregular rhythm, loose grammar). "
-    "5.0 = heavily synthetic LLM prose with stock character names, melodramatic cliches, formulaic antithesis "
-    "structures (not X, but Y), over-uniform sentence rhythm, or generic imagery. "
-    "Judge style only, never the truth of the content. "
-    'Respond with ONLY compact JSON: {"score": <float from 1.0 to 5.0>, "reason": "<short string>"}.'
+    "You are an expert forensic linguist specializing in detecting modern 2025-2026 frontier LLMs "
+    "(Claude, Gemini, ChatGPT, DeepSeek) on Reddit—including casual or 'stealth-prompted' AI posts "
+    "that intentionally avoid obvious cliches, em-dashes, and bullet lists.\n"
+    "Score authorship from 1.0 (clearly organic human) to 5.0 (clearly AI):\n"
+    "- Strong HUMAN signals (1.0-2.0): genuine phone/typing friction (dropped letters, missing apostrophes "
+    "like 'ive'/'dont', lowercase 'i', awkward phrasing, run-on thoughts), messy or slightly irrelevant "
+    "real-life tangents, uneven pacing, raw/repetitive emotional venting, or idiosyncratic phrasing.\n"
+    "- Strong MODERN AI signals (3.5-5.0): suspiciously clean narrative arc (hook -> tidy escalation -> "
+    "reflective insight/question), unnaturally smooth paragraph transitions and balanced sentence cadence "
+    "even while using casual slang, curated 'relatable' details that fit the story too neatly, articulate "
+    "and well-paced emotional reflection, or polished phrasing with near-zero genuine typing friction.\n"
+    "- Use the full 1.0-5.0 range; do not default subtle/casual AI to 1.5-2.0 if its structure and cadence "
+    "feel synthetically composed. Judge style only, never the truth of the content.\n"
+    'Respond with ONLY compact JSON: {"score": <float from 1.0 to 5.0>, "specificity": <float from 1.0 to 5.0>, "reason": "<short string>"}.'
 )
 
 _USER_TEMPLATE = "Score the following text from 1.0 to 5.0.\n\nText:\n{text}"
 
 _USER_RICH_TEMPLATE = (
-    "Answer two questions about the text below, scoring each 1.0-5.0.\n"
-    "Q1 authorship: 1.0 = clearly organic human writing with natural imperfections "
-    "(digressions, irregular rhythm, loose grammar); 5.0 = heavily synthetic LLM prose.\n"
-    "Q2 specificity: 1.0 = fully generic filler content; 5.0 = dense with concrete personal "
-    "details or specific original ideas (names, dates, lived experiences, concrete claims).\n"
-    "Judge style and content specificity only.\n"
-    "Text:\n"
-    "{text}\n\n"
+    "Evaluate the Reddit post below on two 1.0-5.0 scales:\n"
+    "1) score (authorship): 1.0 = clearly organic human writing; 3.0 = genuinely ambiguous/hybrid; "
+    "5.0 = clearly AI-written (including stealth-prompted casual AI).\n"
+    "2) specificity: 1.0 = generic filler; 5.0 = dense with raw, unpolished personal details.\n\n"
+    "Text:\n{text}\n\n"
     'Respond with ONLY compact JSON: {{"score": <float 1.0-5.0>, "specificity": <float 1.0-5.0>, '
     '"reason": "<short string>"}}.'
 )
@@ -94,8 +99,10 @@ class LlmJudgeInspector(DetectionMethod):
         if payload is None:
             raise LlmJudgeResponseError("llm judge reply was not valid JSON")
         raw_score = payload.get("score")
-        if isinstance(raw_score, bool) or not isinstance(raw_score, (int, float)):
+        parsed_score = _coerce_numeric(raw_score)
+        if parsed_score is None:
             raise LlmJudgeResponseError(f"llm judge reply missing numeric 'score': {content[:120]!r}")
+        payload["score"] = parsed_score
         return payload
 
     @staticmethod
@@ -124,10 +131,24 @@ class JudgeVerdict:
     reason: str
 
 
+def _coerce_numeric(raw: Any) -> float | None:
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        return float(raw)
+    if isinstance(raw, str):
+        try:
+            return float(raw.strip())
+        except ValueError:
+            return None
+    return None
+
+
 def _specificity_defaults(raw: Any) -> float:
-    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+    parsed = _coerce_numeric(raw)
+    if parsed is None:
         return 3.0  # neutral when the model omits the field
-    return min(max(float(raw), 1.0), _MAX_SPECIFICITY)
+    return min(max(parsed, 1.0), _MAX_SPECIFICITY)
 
 
 def _load_json_object(content: str) -> dict | None:

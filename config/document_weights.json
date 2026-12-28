@@ -9,15 +9,15 @@
     "llm_judge",
     "llm_judge_specificity"
   ],
-  "bias": -2.5677,
+  "bias": -3.3291,
   "weights": {
     "window_logit_mean": 0.0,
-    "window_logit_p90": 0.0225,
+    "window_logit_p90": 0.0268,
     "window_logit_std": 0.0,
-    "estimated_ai_share": 0.0078,
+    "estimated_ai_share": 0.0095,
     "binoculars": 0.0,
     "stylometry": 0.0,
-    "llm_judge": 1.1834,
+    "llm_judge": 1.0338,
     "llm_judge_specificity": 0.0
   }
 }

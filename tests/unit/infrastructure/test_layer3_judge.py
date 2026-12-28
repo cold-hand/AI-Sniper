@@ -138,3 +138,10 @@ def test_model_override_is_forwarded():
     judge, chat = make_judge(json.dumps({"score": 2.0, "reason": "r"}), model="llama3.2:3b")
     judge.inspect("t")
     assert chat.calls[0]["model"] == "llama3.2:3b"
+
+
+def test_coerces_numeric_string_scores():
+    judge, _chat = make_judge(json.dumps({"score": "3.8", "specificity": "4.2", "reason": "r"}))
+    score, specificity = judge.inspect_rich("t")
+    assert score == 3.8
+    assert specificity == 4.2
