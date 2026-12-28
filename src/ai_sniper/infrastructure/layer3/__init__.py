@@ -5,6 +5,7 @@ from .ollama_judge import (
     LlmJudgeInspector,
     LlmJudgeResponseError,
     LlmJudgeUnavailableError,
+    VotingJudgeInspector,
 )
 from .zerogpt import (
     ZeroGptClient,
@@ -20,6 +21,7 @@ __all__ = [
     "LlmJudgeInspector",
     "LlmJudgeResponseError",
     "LlmJudgeUnavailableError",
+    "VotingJudgeInspector",
     "ZeroGptClient",
     "ZeroGptError",
     "ZeroGptInspector",

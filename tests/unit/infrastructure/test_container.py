@@ -34,7 +34,7 @@ class FakeOllamaClient:
 
 
 def build_container(settings: Settings | None = None) -> Container:
-    settings = settings or Settings(layer1_provider="ollama")
+    settings = settings or Settings(layer1_provider="ollama", cloud_only=False, ollama_judge_secondary_model=None)
     return Container(
         settings,
         client_factory=lambda s: FakeOllamaClient(s.ollama_base_url, s.keep_alive, s.request_timeout_s),
@@ -80,6 +80,8 @@ def test_container_passes_settings_into_client():
         ollama_base_url="http://x:1",
         keep_alive="1m",
         request_timeout_s=42.0,
+        cloud_only=False,
+        ollama_judge_secondary_model=None,
     )
     container = build_container(settings)
     container.build()
@@ -117,7 +119,7 @@ def make_hf_container(settings: Settings | None = None):
         return models[repo_id]
 
     container = Container(
-        settings or Settings(),
+        settings or Settings(cloud_only=False, ollama_judge_secondary_model=None),
         hf_model_factory=fake_model_factory,
         hf_tokenizer_factory=lambda _settings: fake_tokenizer,
         desklib_model_factory=lambda _settings, _repo: object(),
@@ -144,7 +146,7 @@ def test_build_wires_huggingface_provider_by_default():
 
 
 def test_hf_provider_honours_top_k_and_truncation_settings():
-    settings = Settings(hf_top_k=7, max_token_observed=33)
+    settings = Settings(hf_top_k=7, max_token_observed=33, cloud_only=False, ollama_judge_secondary_model=None)
     container, _repos, _models, _tokenizer = make_hf_container(settings)
     container.build()
     assert container.observer._top_k == 7
@@ -153,7 +155,7 @@ def test_hf_provider_honours_top_k_and_truncation_settings():
 
 
 def test_build_rejects_unknown_provider():
-    container, *_ = make_hf_container(Settings(layer1_provider="llamacpp"))
+    container, *_ = make_hf_container(Settings(layer1_provider="llamacpp", cloud_only=False))
     with pytest.raises(ValueError):
         container.build()
 
@@ -165,7 +167,7 @@ def test_hf_factories_receive_settings():
         seen.append(_settings)
         return object()
 
-    settings = Settings()
+    settings = Settings(cloud_only=False, ollama_judge_secondary_model=None)
     container, *_ = make_hf_container(settings)
     container._hf_model_factory = factory  # type: ignore[assignment]
     container.build()

@@ -88,3 +88,18 @@ def test_error_field_in_response_raises():
     client, _ = make_client([(200, {"error": "model not found"})])
     with pytest.raises(OllamaError, match="model not found"):
         client.generate_raw("m", prompt="p", top_logprobs=20)
+
+
+def test_chat_json_sends_deterministic_options():
+    ok = (200, {"message": {"content": '{"score": 2.5}'}, "done": True})
+    client, transport = make_client([ok])
+    client.chat_json("inkling-2-small:cloud", [{"role": "user", "content": "hi"}], num_predict=512)
+    (payload,) = transport.requests
+    assert payload["format"] == "json"
+    assert payload["think"] is False
+    assert payload["options"] == {
+        "temperature": 0.0,
+        "top_k": 1,
+        "seed": 42,
+        "num_predict": 512,
+    }

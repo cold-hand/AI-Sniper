@@ -71,7 +71,7 @@ def make_layer2_container(
         return weights
 
     container = Container(
-        settings or Settings(layer1_provider="ollama"),
+        settings or Settings(layer1_provider="ollama", cloud_only=False, ollama_judge_secondary_model=None),
         client_factory=lambda s: FakeOllamaClient(s.ollama_base_url, s.keep_alive, s.request_timeout_s),
         tokenizer_factory=lambda s: RecordingTokenizer(),
         hf_model_factory=hf_model_factory or (lambda s, repo: object()),
@@ -96,7 +96,13 @@ def test_build_registers_desklib_in_the_registry():
 
 
 def test_desklib_method_is_wired_with_settings():
-    settings = Settings(layer1_provider="ollama", desklib_max_tokens=77, desklib_window_stride=11)
+    settings = Settings(
+        layer1_provider="ollama",
+        desklib_max_tokens=77,
+        desklib_window_stride=11,
+        cloud_only=False,
+        ollama_judge_secondary_model=None,
+    )
     container, _weights, _calls = make_layer2_container(settings)
     container.build()
     desklib = container.registry.get("desklib")
@@ -115,7 +121,9 @@ def test_desklib_scores_normalized_text_only():
 
 
 def test_desklib_methods_are_independent_of_layer1_provider():
-    container, _weights, _calls = make_layer2_container(Settings(layer1_provider="huggingface"))
+    container, _weights, _calls = make_layer2_container(
+        Settings(layer1_provider="huggingface", cloud_only=False, ollama_judge_secondary_model=None)
+    )
     container.build()
     assert container.registry.get("desklib") is not None
 
@@ -153,7 +161,7 @@ def test_desklib_factories_receive_settings_and_repo():
         return FakeDesklibModule()
 
     container = Container(
-        Settings(layer1_provider="ollama", desklib_model="desklib/x"),
+        Settings(layer1_provider="ollama", desklib_model="desklib/x", cloud_only=False, ollama_judge_secondary_model=None),
         client_factory=lambda s: FakeOllamaClient(s.ollama_base_url, s.keep_alive, s.request_timeout_s),
         tokenizer_factory=lambda s: RecordingTokenizer(),
         desklib_model_factory=model_factory,
@@ -196,7 +204,9 @@ def test_layer3_inspectors_are_registered_and_receive_raw_text():
 
 
 def test_llm_judge_is_disabled_by_env_toggle():
-    container, _weights, _calls = make_layer2_container(Settings(layer1_provider="ollama", enable_llm_judge=False))
+    container, _weights, _calls = make_layer2_container(
+        Settings(layer1_provider="ollama", enable_llm_judge=False, cloud_only=False)
+    )
     container.build()
     assert "llm_judge" not in container.registry.names()
     assert "stylometry" in container.registry.names()
@@ -209,7 +219,7 @@ def test_disabled_judge_is_dropped_from_the_ensemble_features():
         weights={"desklib": 1.0, "stylometry": 0.5, "llm_judge": 1.0},
     )
     container, _w, _calls = make_layer2_container(
-        Settings(layer1_provider="ollama", enable_llm_judge=False),
+        Settings(layer1_provider="ollama", enable_llm_judge=False, cloud_only=False),
         weights=weights,
     )
     container.build()

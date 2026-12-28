@@ -91,6 +91,9 @@ class Container:
         """Instantiate and wire all collaborators. Safe to call twice."""
         if self._built:
             return
+        if self._settings.cloud_only:
+            self._build_cloud_only()
+            return
         provider = self._settings.layer1_provider
         if provider not in _PROVIDERS:
             raise ValueError(
@@ -162,32 +165,7 @@ class Container:
             # density, so normalization must never touch these inspectors.
             ("stylometry", StylometryMethod()),
         ]
-        if self._settings.enable_llm_judge:
-            from .layer3 import LlmJudgeInspector  # lazy: httpx stack
-
-            methods.append(
-                (
-                    "llm_judge",
-                    LlmJudgeInspector(
-                        client=self._judge_client_factory(self._settings),
-                        model=self._settings.ollama_judge_model,
-                    ),
-                )
-            )
-        if self._settings.enable_zerogpt:
-            # External API detector, opt-in: scoring through it sends the
-            # submitted text to a third party, so it never registers just
-            # because a key exists - the enable flag must be explicit.
-            if not self._settings.zerogpt_api_key:
-                raise ValueError(
-                    "ZERO_GPT_ENABLED=true but ZERO_GPT_API_KEY is not set; "
-                    "either set the key or remove ZERO_GPT_ENABLED"
-                )
-            from .layer3 import ZeroGptClient, ZeroGptInspector  # lazy: httpx stack
-
-            methods.append(
-                ("zerogpt", ZeroGptInspector(client=self._zerogpt_client_factory(self._settings)))
-            )
+        methods.extend(self._build_layer3_methods())
         self._observer = observer
         self._performer = performer
         self._tokenizer = tokenizer
@@ -196,14 +174,11 @@ class Container:
         weights = self._ensemble_loader(self._settings)
         ensemble_methods: dict[str, DetectionMethod] = {}
         for name in weights.feature_order:
-            if name == "llm_judge" and not self._settings.enable_llm_judge:
-                # Judge deliberately disabled - exclude it from the fit rather
-                # than failing the build; all other unknown features are
-                # configuration errors.
+            if name in ("llm_judge", "llm_judge_secondary") and not self._settings.enable_llm_judge:
+                continue
+            if name == "llm_judge_secondary" and not self._settings.ollama_judge_secondary_model:
                 continue
             if name == "zerogpt" and not self._settings.enable_zerogpt:
-                # ZeroGPT deliberately disabled/keyless - same policy as the
-                # judge: omit from the fit, never fail the build.
                 continue
             try:
                 ensemble_methods[name] = self._registry.get(name)
@@ -248,11 +223,11 @@ class Container:
                 normalizer=normalize_to_ascii_punctuation,
             )
             document_methods: dict[str, DetectionMethod] = {}
-            for name in ("binoculars", "stylometry", "llm_judge", "zerogpt"):
+            for name in ("binoculars", "stylometry", "llm_judge", "llm_judge_secondary", "zerogpt"):
                 try:
                     document_methods[name] = self._registry.get(name)
                 except UnknownMethodError:
-                    continue  # judge disabled - document model degrades gracefully
+                    continue  # optional layer disabled - document model degrades gracefully
             try:
                 document_weights = load_ensemble_weights(self._settings.document_weights_path)
             except FileNotFoundError:
@@ -278,6 +253,85 @@ class Container:
             )
         except Exception as error:  # noqa: BLE001 - layer 4 must never break the classic endpoints
             print(f"note: layer-4 windowed scorer unavailable ({error}); classic ensemble remains", flush=True)
+        self._build_observability()
+        self._built = True
+
+    def _build_layer3_methods(self) -> list[tuple[str, DetectionMethod]]:
+        """Instantiate enabled Layer-3 inspectors (primary/secondary cloud judges + optional ZeroGPT)."""
+        methods: list[tuple[str, DetectionMethod]] = []
+        if self._settings.enable_llm_judge:
+            from .layer3 import LlmJudgeInspector, VotingJudgeInspector  # lazy: httpx stack
+
+            methods.append(
+                (
+                    "llm_judge",
+                    LlmJudgeInspector(
+                        client=self._judge_client_factory(self._settings),
+                        model=self._settings.ollama_judge_model,
+                    ),
+                )
+            )
+            if self._settings.ollama_judge_secondary_model:
+                votes = max(1, int(self._settings.ollama_judge_secondary_votes))
+                delegates = [
+                    LlmJudgeInspector(
+                        client=self._judge_client_factory(self._settings),
+                        model=self._settings.ollama_judge_secondary_model,
+                    )
+                    for _ in range(votes)
+                ]
+                secondary: DetectionMethod = (
+                    VotingJudgeInspector(delegates) if len(delegates) > 1 else delegates[0]
+                )
+                methods.append(("llm_judge_secondary", secondary))
+        if self._settings.enable_zerogpt:
+            if not self._settings.zerogpt_api_key:
+                raise ValueError(
+                    "ZERO_GPT_ENABLED=true but ZERO_GPT_API_KEY is not set; "
+                    "either set the key or remove ZERO_GPT_ENABLED"
+                )
+            from .layer3 import ZeroGptInspector  # lazy: httpx stack
+
+            methods.append(
+                ("zerogpt", ZeroGptInspector(client=self._zerogpt_client_factory(self._settings)))
+            )
+        return methods
+
+    def _build_cloud_only(self) -> None:
+        """Lightweight bootstrap: cloud LLM judges only (no local PyTorch/HF/Desklib)."""
+        methods: list[tuple[str, DetectionMethod]] = [
+            ("stylometry", StylometryMethod()),
+            *self._build_layer3_methods(),
+        ]
+        default_name = "llm_judge" if self._settings.enable_llm_judge else "stylometry"
+        self._registry = InMemoryMethodRegistry(methods, default_name=default_name)
+
+        document_methods: dict[str, DetectionMethod] = {}
+        for name in ("llm_judge", "llm_judge_secondary", "stylometry", "zerogpt"):
+            try:
+                document_methods[name] = self._registry.get(name)
+            except UnknownMethodError:
+                continue
+
+        document_weights = load_ensemble_weights(self._settings.document_weights_path)
+        document_scorer = LogisticEnsembleScorer(
+            bias=document_weights.bias,
+            weights=document_weights.weights,
+            feature_order=list(document_weights.feature_order),
+        )
+        self._ensemble_features = list(document_methods)
+        self._use_case = InspectTextUseCase(self._registry)
+        self._ensemble_use_case = InspectEnsembleUseCase(document_methods, document_scorer)
+        self._document_use_case = InspectDocumentUseCase(
+            None,
+            document_methods,
+            document_scorer,
+            share_review_threshold=self._settings.share_review_threshold,
+        )
+        self._build_observability()
+        self._built = True
+
+    def _build_observability(self) -> None:
         try:
             weights_path = self._settings.document_weights_path
             if not Path(weights_path).exists():
@@ -286,7 +340,6 @@ class Container:
         except Exception as error:  # noqa: BLE001 - an observability failure must never block serve
             print(f"note: observability sink build failed ({error}); traces disabled", flush=True)
             self._observability = NoopObservationSink()
-        self._built = True
 
     # --- accessors ---------------------------------------------------------
 

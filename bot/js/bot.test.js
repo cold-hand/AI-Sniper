@@ -15,9 +15,9 @@ const os = require('os');
 const path = require('path');
 
 test('shouldFlag flags at and above threshold', () => {
-  assert.strictEqual(shouldFlag({ ai_likelihood: 50 }, 50), true);
-  assert.strictEqual(shouldFlag({ ai_likelihood: 71.7 }, 50), true);
-  assert.strictEqual(shouldFlag({ ai_likelihood: 49.9 }, 50), false);
+  assert.strictEqual(shouldFlag({ ai_likelihood: 65 }, 65), true);
+  assert.strictEqual(shouldFlag({ ai_likelihood: 71.7 }, 65), true);
+  assert.strictEqual(shouldFlag({ ai_likelihood: 64.9 }, 65), false);
 });
 
 test('shouldFlag rejects missing/invalid scores', () => {

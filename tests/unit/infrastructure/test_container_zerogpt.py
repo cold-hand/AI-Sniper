@@ -40,7 +40,7 @@ def build_container(
     ensemble_loader=None,
 ) -> Container:
     """Full container with every remote/networking dependency faked offline."""
-    settings = settings or Settings(layer1_provider="ollama")
+    settings = settings or Settings(layer1_provider="ollama", cloud_only=False, ollama_judge_secondary_model=None)
     return Container(
         settings,
         client_factory=client_factory or (lambda s: FakeOllamaClient(s.ollama_base_url, s.keep_alive, s.request_timeout_s)),
@@ -54,13 +54,13 @@ def build_container(
 
 
 def test_zerogpt_disabled_by_default():
-    container = build_container(Settings(layer1_provider="ollama"))
+    container = build_container(Settings(layer1_provider="ollama", cloud_only=False, ollama_judge_secondary_model=None))
     container.build()
     assert "zerogpt" not in container.registry.names()
 
 
 def test_zerogpt_enabled_without_key_raises():
-    container = build_container(Settings(layer1_provider="ollama", enable_zerogpt=True, zerogpt_api_key=None))
+    container = build_container(Settings(layer1_provider="ollama", enable_zerogpt=True, zerogpt_api_key=None, cloud_only=False))
     with pytest.raises(ValueError, match="ZERO_GPT_API_KEY"):
         container.build()
 
@@ -72,6 +72,8 @@ def test_zerogpt_enabled_with_key_registers():
         zerogpt_api_key="k-test",
         zerogpt_url="https://api.zerogpt.com",
         zerogpt_timeout_s=12.0,
+        cloud_only=False,
+        ollama_judge_secondary_model=None,
     )
     container = build_container(settings)
     container.build()
@@ -88,7 +90,7 @@ def test_zerogpt_feature_in_weights_is_dropped_when_disabled():
         weights={"binoculars": 1.0, "zerogpt": 1.0},
     )
     container = build_container(
-        Settings(layer1_provider="ollama", enable_zerogpt=False),
+        Settings(layer1_provider="ollama", enable_zerogpt=False, cloud_only=False, ollama_judge_secondary_model=None),
         ensemble_loader=lambda s: weights,
     )
     container.build()  # must not fail the build on the unregistered feature
@@ -103,7 +105,7 @@ def test_zerogpt_feature_in_weights_resolves_when_enabled():
         weights={"binoculars": 1.0, "zerogpt": 1.0},
     )
     container = build_container(
-        Settings(layer1_provider="ollama", enable_zerogpt=True, zerogpt_api_key="k-test"),
+        Settings(layer1_provider="ollama", enable_zerogpt=True, zerogpt_api_key="k-test", cloud_only=False, ollama_judge_secondary_model=None),
         ensemble_loader=lambda s: weights,
     )
     container.build()

@@ -3,12 +3,15 @@
 Extends the classic ensemble with layer-4 window aggregates
 (window_logit_mean/p90/std, estimated_ai_share from calibrated sentence
 probabilities) while layer-1/2/3 document features (binoculars, stylometry,
-llm_judge, llm_judge_specificity) run ONCE on the full text. The judge keeps a
-single Ollama call: ``inspect_rich`` returns both scores.
+llm_judge, llm_judge_secondary) run ONCE on the full text. When ``windowed``
+is ``None`` (cloud-only mode), all registered document methods run in parallel
+and review flagging uses ``ai_likelihood > likelihood_review_threshold``
+(moderator review only, never auto-label).
 """
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -35,12 +38,20 @@ class DocumentResult:
 LIKELY_REVIEW_THRESHOLD = 65.0
 
 
+def _score_method(name: str, method: DetectionMethod, text: str) -> dict[str, float]:
+    """Run one document method; judge adapters return (score, specificity)."""
+    if name.startswith("llm_judge") and hasattr(method, "inspect_rich"):
+        score, specificity = method.inspect_rich(text)  # type: ignore[attr-defined]
+        return {name: score, f"{name}_specificity": specificity}
+    return {name: method.inspect(text)}
+
+
 class InspectDocumentUseCase:
-    """Layer-4 ensemble: windowed + document features -> policy-aligned verdict."""
+    """Layer-4 or cloud-only dual-judge ensemble -> moderator-review verdict."""
 
     def __init__(
         self,
-        windowed: WindowedDetectionMethod,
+        windowed: WindowedDetectionMethod | None,
         methods: dict[str, DetectionMethod],
         scorer: EnsembleScorer,
         *,
@@ -56,34 +67,45 @@ class InspectDocumentUseCase:
         self._likelihood_review_threshold = float(likelihood_review_threshold)
 
     def execute(self, text: str) -> DocumentResult:
-        document = self._windowed.inspect_document(text)
-        layer_scores: dict[str, float] = dict(document.document_features())
-        for name, method in self._methods.items():
-            if name in layer_scores:
-                continue
-            try:
-                if name == "llm_judge" and hasattr(method, "inspect_rich"):
-                    score, specificity = method.inspect_rich(text)  # type: ignore[attr-defined]
-                    layer_scores["llm_judge"] = score
-                    layer_scores["llm_judge_specificity"] = specificity
-                else:
-                    layer_scores[name] = method.inspect(text)
-            except Exception:  # noqa: BLE001 - a dead layer must never 500 the ensemble
-                continue
+        if self._windowed is not None:
+            document = self._windowed.inspect_document(text)
+            layer_scores: dict[str, float] = dict(document.document_features())
+            estimated_ai_share = document.estimated_ai_share
+            sentence_scores = [
+                {"text": s.text, "ai_probability": round(s.ai_probability, 4)}
+                for s in document.sentence_scores
+            ]
+            window_config = dict(document.window_config)
+        else:
+            layer_scores = {}
+            estimated_ai_share = 0.0
+            sentence_scores = []
+            window_config = {"mode": "cloud_only"}
+
+        pending = [(name, method) for name, method in self._methods.items() if name not in layer_scores]
+        if self._windowed is None and len(pending) > 1:
+            with ThreadPoolExecutor(max_workers=len(pending)) as pool:
+                futures = [(name, pool.submit(_score_method, name, method, text)) for name, method in pending]
+                for _name, future in futures:
+                    try:
+                        layer_scores.update(future.result())
+                    except Exception:  # noqa: BLE001 - a dead layer must never 500 the ensemble
+                        continue
+        else:
+            for name, method in pending:
+                try:
+                    layer_scores.update(_score_method(name, method, text))
+                except Exception:  # noqa: BLE001 - a dead layer must never 500 the ensemble
+                    continue
+
         if not layer_scores:
             raise ValueError("all layer methods failed; refusing to score the ensemble")
         score = self._scorer.evaluate(layer_scores)
-        return DocumentResult(
-            ai_likelihood=score.ai_likelihood,
-            verdict=score.verdict,
-            layer_scores=layer_scores,
-            estimated_ai_share=document.estimated_ai_share,
-            sentence_scores=[{"text": s.text, "ai_probability": round(s.ai_probability, 4)} for s in document.sentence_scores],
-            window_config=dict(document.window_config),
-            review_policy={
+        if self._windowed is not None:
+            review_policy = {
                 "flag_for_review": (
                     score.ai_likelihood > self._likelihood_review_threshold
-                    and document.estimated_ai_share >= self._share_review_threshold
+                    and estimated_ai_share >= self._share_review_threshold
                 ),
                 "rule": (
                     "flag when ai_likelihood > "
@@ -92,5 +114,23 @@ class InspectDocumentUseCase:
                 ),
                 "share_review_threshold": self._share_review_threshold,
                 "likelihood_review_threshold": self._likelihood_review_threshold,
-            },
+            }
+        else:
+            review_policy = {
+                "flag_for_review": score.ai_likelihood > self._likelihood_review_threshold,
+                "rule": (
+                    "flag when ai_likelihood > "
+                    f"{self._likelihood_review_threshold:g} "
+                    "(cloud-only dual judge, moderator review only, never auto-label)"
+                ),
+                "likelihood_review_threshold": self._likelihood_review_threshold,
+            }
+        return DocumentResult(
+            ai_likelihood=score.ai_likelihood,
+            verdict=score.verdict,
+            layer_scores=layer_scores,
+            estimated_ai_share=estimated_ai_share,
+            sentence_scores=sentence_scores,
+            window_config=window_config,
+            review_policy=review_policy,
         )

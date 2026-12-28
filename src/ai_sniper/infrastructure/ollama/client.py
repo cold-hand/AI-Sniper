@@ -100,6 +100,8 @@ class OllamaClient:
             "keep_alive": self._keep_alive,
             "options": {
                 "temperature": 0.0,
+                "top_k": 1,
+                "seed": 42,
                 "num_predict": num_predict,
             },
         }

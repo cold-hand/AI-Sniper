@@ -13,8 +13,10 @@ text - never the ASCII-normalized copy.
 from __future__ import annotations
 
 import json
+import statistics
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Sequence
 
 from ai_sniper.domain.layer1 import DetectionMethod
 
@@ -119,6 +121,58 @@ class LlmJudgeInspector(DetectionMethod):
         if isinstance(raw_score, bool) or not isinstance(raw_score, (int, float)):
             raise LlmJudgeResponseError(f"llm judge reply missing numeric 'score': {content[:120]!r}")
         return min(max(float(raw_score), SCORE_MIN), SCORE_MAX)
+
+
+def _consensus_average(values: list[float]) -> float:
+    """Drop the two values furthest from the median and average the tightest cluster.
+
+    With 5 votes, drops the 2 furthest outliers from the median and averages the
+    remaining 3 (handles both symmetric and same-side double outliers). Falls back
+    to the median when fewer than 4 votes succeed.
+    """
+    med = float(statistics.median(values))
+    if len(values) <= 3:
+        return med
+    keep = len(values) - 2
+    closest = sorted(values, key=lambda v: (abs(v - med), v))[:keep]
+    return float(statistics.fmean(closest))
+
+
+class VotingJudgeInspector(DetectionMethod):
+    """Runs multiple judge delegates in parallel and averages the tightest cluster.
+
+    With 5 votes, drops the 2 furthest outliers from the median and averages the
+    remaining 3 to dampen cloud-side GPU/MoE batching jitter without adding
+    wall-clock latency. Tolerates isolated malformed-JSON replies as long as at
+    least one vote succeeds.
+    """
+
+    def __init__(self, judges: Sequence[LlmJudgeInspector]) -> None:
+        if not judges:
+            raise ValueError("VotingJudgeInspector requires at least one judge delegate")
+        self._judges = tuple(judges)
+
+    def inspect(self, text: str) -> float:
+        return self.inspect_rich(text)[0]
+
+    def inspect_rich(self, text: str) -> tuple[float, float]:
+        if len(self._judges) == 1:
+            return self._judges[0].inspect_rich(text)
+        scores: list[float] = []
+        specificities: list[float] = []
+        last_error: Exception | None = None
+        with ThreadPoolExecutor(max_workers=len(self._judges)) as pool:
+            futures = [pool.submit(judge.inspect_rich, text) for judge in self._judges]
+            for future in futures:
+                try:
+                    score, specificity = future.result()
+                    scores.append(score)
+                    specificities.append(specificity)
+                except Exception as error:  # noqa: BLE001 - tolerate isolated vote failures
+                    last_error = error
+        if not scores:
+            raise LlmJudgeUnavailableError(f"all {len(self._judges)} judge votes failed: {last_error}") from last_error
+        return _consensus_average(scores), _consensus_average(specificities)
 
 
 _MAX_SPECIFICITY = 5.0

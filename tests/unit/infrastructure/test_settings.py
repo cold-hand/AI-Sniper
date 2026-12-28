@@ -61,9 +61,26 @@ def test_load_in_4bit_accepts_false_variants(monkeypatch: pytest.MonkeyPatch):
 def test_llm_judge_defaults_enable_cloud_model(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("ENABLE_LLM_JUDGE", raising=False)
     monkeypatch.delenv("OLLAMA_JUDGE_MODEL", raising=False)
+    monkeypatch.delenv("OLLAMA_JUDGE_SECONDARY_MODEL", raising=False)
+    monkeypatch.delenv("CLOUD_ONLY", raising=False)
     settings = Settings.from_env()
     assert settings.enable_llm_judge is True
     assert settings.ollama_judge_model == "glm-5.3-flash:cloud"
+    assert settings.ollama_judge_secondary_model == "inkling-2-small:cloud"
+    assert settings.ollama_judge_secondary_votes == 5
+    assert settings.cloud_only is True
+
+
+def test_cloud_only_and_secondary_judge_env_overrides(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("CLOUD_ONLY", "false")
+    monkeypatch.setenv("OLLAMA_JUDGE_SECONDARY_MODEL", "")
+    monkeypatch.setenv("OLLAMA_JUDGE_SECONDARY_VOTES", "3")
+    settings = Settings.from_env()
+    assert settings.cloud_only is False
+    assert settings.ollama_judge_secondary_model is None
+    assert settings.ollama_judge_secondary_votes == 3
+    monkeypatch.setenv("OLLAMA_JUDGE_SECONDARY_MODEL", "custom:cloud")
+    assert Settings.from_env().ollama_judge_secondary_model == "custom:cloud"
 
 
 def test_llm_judge_toggle_and_model_env_overrides(monkeypatch: pytest.MonkeyPatch):

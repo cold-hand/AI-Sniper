@@ -147,3 +147,61 @@ def test_dead_float_layer_is_omitted_gracefully():
     result = use_case.execute("text")
     assert "binoculars" not in result.layer_scores
     assert result.layer_scores["stylometry"] == pytest.approx(0.4)
+
+
+def test_cloud_only_dual_judge_scores_both_rich_and_flags_on_likelihood():
+    class FakeSecondaryJudge:
+        def inspect(self, text: str) -> float:
+            return 4.6
+
+        def inspect_rich(self, text: str) -> tuple[float, float]:
+            return 4.6, 1.5
+
+    scorer = LogisticEnsembleScorer(
+        bias=-10.4341,
+        weights={"llm_judge": 0.3257, "llm_judge_secondary": 2.583},
+        feature_order=["llm_judge", "llm_judge_secondary"],
+    )
+    use_case = InspectDocumentUseCase(
+        None,
+        {"llm_judge": FakeJudge(), "llm_judge_secondary": FakeSecondaryJudge()},
+        scorer,
+    )
+    result = use_case.execute("a reddit post")
+    assert result.layer_scores["llm_judge"] == pytest.approx(4.5)
+    assert result.layer_scores["llm_judge_specificity"] == pytest.approx(2.0)
+    assert result.layer_scores["llm_judge_secondary"] == pytest.approx(4.6)
+    assert result.layer_scores["llm_judge_secondary_specificity"] == pytest.approx(1.5)
+    assert result.estimated_ai_share == 0.0
+    assert result.sentence_scores == []
+    assert result.window_config == {"mode": "cloud_only"}
+    assert result.ai_likelihood > 65.0
+    assert result.flag_for_review is True
+    assert "moderator review only" in result.review_policy["rule"]
+
+
+def test_cloud_only_dual_judge_does_not_flag_low_likelihood():
+    class FakeHumanJudge:
+        def __init__(self, score: float) -> None:
+            self._score = score
+
+        def inspect(self, text: str) -> float:
+            return self._score
+
+        def inspect_rich(self, text: str) -> tuple[float, float]:
+            return self._score, 4.5
+
+    scorer = LogisticEnsembleScorer(
+        bias=-10.4341,
+        weights={"llm_judge": 0.3257, "llm_judge_secondary": 2.583},
+        feature_order=["llm_judge", "llm_judge_secondary"],
+    )
+    use_case = InspectDocumentUseCase(
+        None,
+        {"llm_judge": FakeHumanJudge(1.2), "llm_judge_secondary": FakeHumanJudge(1.5)},
+        scorer,
+    )
+    result = use_case.execute("normal human reddit post")
+    assert result.ai_likelihood < 35.0
+    assert result.verdict == "unlikely"
+    assert result.flag_for_review is False

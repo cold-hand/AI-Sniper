@@ -48,7 +48,7 @@ const PROXY_ENABLED = Boolean(PROXY_HOST && PROXY_USER && PROXY_PASS);
 // Webshare free tier speaks HTTP CONNECT; NordVPN SOCKS5 speaks SOCKS5. Override with PROXY_SCHEME if needed.
 const PROXY_SCHEME = (process.env.PROXY_SCHEME || (USING_WEBSHARE ? 'http' : 'socks5')).trim();
 const DISCORD_WEBHOOK_URL = (process.env.DISCORD_WEBHOOK_URL || '').trim();
-const AI_SNIPER_THRESHOLD = Number(process.env.AI_SNIPER_THRESHOLD || 50);
+const AI_SNIPER_THRESHOLD = Number(process.env.AI_SNIPER_THRESHOLD || 65);
 const USER_AGENT =
   process.env.REDDIT_USER_AGENT ||
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';

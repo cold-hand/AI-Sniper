@@ -145,3 +145,38 @@ def test_coerces_numeric_string_scores():
     score, specificity = judge.inspect_rich("t")
     assert score == 3.8
     assert specificity == 4.2
+
+
+def test_voting_judge_drops_two_furthest_outliers_and_tolerates_failures():
+    from ai_sniper.infrastructure.layer3 import VotingJudgeInspector
+
+    # Same-side double outlier: median is 3.2, drops 4.1 and 3.9, averages [3.1, 3.2, 3.2]
+    same_side = [
+        make_judge(json.dumps({"score": s, "specificity": 3.0}))[0]
+        for s in (3.1, 3.2, 3.2, 3.9, 4.1)
+    ]
+    score, spec = VotingJudgeInspector(same_side).inspect_rich("t")
+    assert score == pytest.approx((3.1 + 3.2 + 3.2) / 3.0)
+    assert spec == pytest.approx(3.0)
+
+    # Symmetric outliers: drops 2.5 and 4.0, averages [3.1, 3.2, 3.3]
+    symmetric = [
+        make_judge(json.dumps({"score": s, "specificity": 2.0}))[0]
+        for s in (2.5, 3.1, 3.2, 3.3, 4.0)
+    ]
+    assert VotingJudgeInspector(symmetric).inspect("t") == pytest.approx(3.2)
+
+    # Fewer than 4 succeeding votes falls back cleanly to median
+    j1, _ = make_judge(json.dumps({"score": 2.7, "specificity": 3.0}))
+    j3, _ = make_judge(json.dumps({"score": 3.8, "specificity": 4.0}))
+    bad = LlmJudgeInspector(client=ExplodingChat(), model="inkling-2-small:cloud")
+    resilient = VotingJudgeInspector([j1, bad, j3])
+    assert resilient.inspect_rich("t") == (pytest.approx(3.25), pytest.approx(3.5))
+
+    # All failing votes raise LlmJudgeUnavailableError
+    all_bad = VotingJudgeInspector([bad, bad])
+    with pytest.raises(LlmJudgeUnavailableError):
+        all_bad.inspect_rich("t")
+
+    with pytest.raises(ValueError):
+        VotingJudgeInspector([])
