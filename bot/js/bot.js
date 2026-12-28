@@ -11,11 +11,10 @@ const fs = require('fs');
 const dotenv = require('dotenv');
 const puppeteer = require('puppeteer');
 const cheerio = require('cheerio');
-const { checkZeroGPT } = require('./zerogpt');
 
 // --- console colors (auto-disabled when not a TTY or NO_COLOR is set) ---
 const useColor = Boolean(process.stdout.isTTY) && !process.env.NO_COLOR;
-const C = { reset: '\x1b[0m', bold: '\x1b[1m', dim: '\x1b[2m', red: '\x1b[31m', green: '\x1b[32m', yellow: '\x1b[33m', blue: '\x1b[34m', magenta: '\x1b[35m', cyan: '\x1b[36m', gray: '\x1b[90m' };
+const C = { reset: '\x1b[0m', bold: '\x1b[1m', dim: '\x1b[2m', red: '\x1b[31m', green: '\x1b[32m', yellow: '\x1b[33m', magenta: '\x1b[35m', cyan: '\x1b[36m', gray: '\x1b[90m' };
 const paint = (code, s) => (useColor ? code + s + C.reset : String(s));
 const tag = (name, code) => paint(code, `[${name}]`);
 const scoreColor = (score) => (score >= 80 ? C.red : score >= AI_SNIPER_THRESHOLD ? C.yellow : C.green);
@@ -50,8 +49,6 @@ const PROXY_ENABLED = Boolean(PROXY_HOST && PROXY_USER && PROXY_PASS);
 const PROXY_SCHEME = (process.env.PROXY_SCHEME || (USING_WEBSHARE ? 'http' : 'socks5')).trim();
 const DISCORD_WEBHOOK_URL = (process.env.DISCORD_WEBHOOK_URL || '').trim();
 const AI_SNIPER_THRESHOLD = Number(process.env.AI_SNIPER_THRESHOLD || 50);
-const ZEROGPT_ENABLED = /^(1|true|yes|on)$/i.test(process.env.ZEROGPT_ENABLED || '');
-const ZEROGPT_DISAGREE = Number(process.env.ZEROGPT_DISAGREE || 40); // |ai-sniper - zerogpt| >= this => red flag in console
 const USER_AGENT =
   process.env.REDDIT_USER_AGENT ||
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -473,20 +470,6 @@ async function processPost({ url, postType, postTitle }) {
     const score = Number(result.ai_likelihood) || 0;
     console.log(paint(C.bold + C.cyan, '=== AI-Sniper result ==='));
     console.log(paint(scoreColor(score), JSON.stringify(formatResultSummary(result), null, 2)));
-    if (ZEROGPT_ENABLED) {
-      try {
-        const zg = await checkZeroGPT(await getBrowser(), text);
-        const diff = Math.abs(zg.score - score);
-        const zgLine = `zerogpt: ${zg.score}% AI` + (zg.verdict ? ` — ${zg.verdict}` : '');
-        if (diff >= ZEROGPT_DISAGREE) {
-          console.log(paint(C.red + C.bold, `${tag('zerogpt', C.red)} *** WILD DISAGREEMENT *** AI-Sniper ${score.toFixed(1)}% vs ZeroGPT ${zg.score}% (diff ${diff.toFixed(1)})`));
-        } else {
-          console.log(`${tag('zerogpt', C.blue)} ${zgLine} (|diff| ${diff.toFixed(1)})`);
-        }
-      } catch (err) {
-        console.warn(`${tag('zerogpt', C.yellow)} check failed: ${err.message}`);
-      }
-    }
     if (shouldFlag(result)) {
       if (DISCORD_WEBHOOK_URL) {
         try {

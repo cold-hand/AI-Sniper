@@ -163,12 +163,3 @@ test('extractPostList returns up to N posts with urls, types and titles', () => 
   assert.strictEqual(list[0].postType, 'image');
   assert.strictEqual(list[0].postTitle, 't0');
 });
-
-test('parseZeroGptScore extracts score and verdict', () => {
-  const { parseZeroGptScore } = require('./zerogpt');
-  const a = parseZeroGptScore('Your Text is AI/GPT Generated 100% AI GPT* blah');
-  assert.strictEqual(a.score, 100);
-  const b = parseZeroGptScore('Your Text is Most Likely Human 3.5% AI');
-  assert.strictEqual(b.score, 3.5);
-  assert.strictEqual(parseZeroGptScore('no numbers here'), null);
-});
