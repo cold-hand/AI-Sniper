@@ -1,8 +1,8 @@
 /**
  * AI-Sniper JS Reddit bot.
- * Every POLL_INTERVAL_MS (default 60s) checks https://www.reddit.com/r/<SUBREDDITS>/new,
- * takes the first (newest) post, and if it differs from the previously seen post,
- * extracts the selftext and sends it to the AI-Sniper /ensemble/inspect endpoint.
+ * Checks the top of https://www.reddit.com/r/<SUBREDDITS>/new (default every 60s),
+ * tracks a bounded list of recently seen posts, and for each unseen post extracts
+ * the selftext and sends it to the AI-Sniper /ensemble/inspect endpoint.
  * Result is printed to the console.
  */
 
@@ -11,6 +11,13 @@ const fs = require('fs');
 const dotenv = require('dotenv');
 const puppeteer = require('puppeteer');
 const cheerio = require('cheerio');
+
+// --- console colors (auto-disabled when not a TTY or NO_COLOR is set) ---
+const useColor = Boolean(process.stdout.isTTY) && !process.env.NO_COLOR;
+const C = { reset: '\x1b[0m', bold: '\x1b[1m', dim: '\x1b[2m', red: '\x1b[31m', green: '\x1b[32m', yellow: '\x1b[33m', magenta: '\x1b[35m', cyan: '\x1b[36m', gray: '\x1b[90m' };
+const paint = (code, s) => (useColor ? code + s + C.reset : String(s));
+const tag = (name, code) => paint(code, `[${name}]`);
+const scoreColor = (score) => (score >= 80 ? C.red : score >= AI_SNIPER_THRESHOLD ? C.yellow : C.green);
 
 // Load bot/.env (one level up), fall back to local .env
 const envPath = fs.existsSync(path.join(__dirname, '..', '.env'))
@@ -47,11 +54,14 @@ const USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 if (!SUBREDDIT) {
-  console.error('Missing required environment variable: SUBREDDITS (set it in bot/.env)');
+  console.error(paint(C.red, 'Missing required environment variable: SUBREDDITS (set it in bot/.env)'));
   process.exit(1);
 }
 
 const STATE_FILE = process.env.STATE_FILE || path.join(__dirname, '.last-post');
+const SEEN_FILE = process.env.SEEN_FILE || path.join(__dirname, '.seen-posts.json');
+const SEEN_CAP = 200;
+const FEED_SIZE = 10;
 
 function loadLastPost(file = STATE_FILE) {
   try {
@@ -65,7 +75,31 @@ function saveLastPost(url, file = STATE_FILE) {
   fs.writeFileSync(file, String(url), 'utf8');
 }
 
-let previousPostUrl = loadLastPost();
+// Seen-list of recently processed post URLs (bounded, newest last).
+// Legacy .last-post is ignored on purpose: first run with no seen-file primes the list
+// instead of scoring/alerting on posts that are already old news.
+function loadSeen(file = SEEN_FILE) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (Array.isArray(parsed)) return parsed.filter((x) => typeof x === 'string');
+  } catch {
+    /* missing/corrupt file -> empty */
+  }
+  return [];
+}
+
+function mergeSeen(seen, newUrls, cap = SEEN_CAP) {
+  const set = new Set(seen);
+  for (const u of newUrls) set.add(u);
+  return [...set].slice(-cap);
+}
+
+function saveSeen(list, file = SEEN_FILE) {
+  fs.writeFileSync(file, JSON.stringify(list.slice(-SEEN_CAP)), 'utf8');
+}
+
+let seenPosts = loadSeen();
+let seenPrimed = fs.existsSync(SEEN_FILE);
 let browser = null;
 
 const pathMod = path; // path is the module name used above
@@ -93,9 +127,9 @@ async function ensureRelay() {
     env: { ...process.env, RELAY_PORT: String(RELAY_PORT) },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  relayChild.stdout.on('data', (d) => process.stdout.write(`[relay] ${d}`));
-  relayChild.stderr.on('data', (d) => process.stderr.write(`[relay] ${d}`));
-  relayChild.on('exit', (code) => { if (code !== 0 && code !== null) console.error(`[relay] exited with code ${code}`); });
+  relayChild.stdout.on('data', (d) => process.stdout.write(`${tag('relay', C.yellow)} ${d}`));
+  relayChild.stderr.on('data', (d) => process.stderr.write(`${tag('relay', C.yellow)} ${d}`));
+  relayChild.on('exit', (code) => { if (code !== 0 && code !== null) console.error(`${tag('relay', C.yellow)} exited with code ${code}`); });
   for (let i = 0; i < 40; i++) {
     await new Promise((r) => setTimeout(r, 250));
     if (await probeRelay()) return true;
@@ -119,13 +153,13 @@ function sweepOrphanedBrowsers() {
     for (const line of out.split(/\r?\n/)) {
       const pid = Number(line.trim());
       if (!Number.isInteger(pid)) continue;
-      console.log(`[startup] killing orphaned puppeteer browser pid=${pid}`);
+      console.log(`${tag('startup', C.yellow)} killing orphaned puppeteer browser pid=${pid}`);
       try {
         execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' });
       } catch { /* already gone */ }
     }
   } catch (err) {
-    console.warn('[startup] orphan sweep skipped:', err.message);
+    console.warn(`${tag('startup', C.yellow)} orphan sweep skipped:`, err.message);
   }
 }
 
@@ -162,23 +196,27 @@ async function getBrowser() {
   return browser;
 }
 
+async function setupPage(page) {
+  await page.setUserAgent(USER_AGENT);
+  // Block heavy subresources: each Chrome request = one SOCKS5 CONNECT+auth to Nord,
+  // and bursty parallel connects get rejected ("upstream rejected credentials").
+  await page.setRequestInterception(true);
+  page.on('request', (req) => {
+    const t = req.resourceType();
+    if (t === 'image' || t === 'media' || t === 'font' || t === 'stylesheet') {
+      req.abort().catch(() => {});
+    } else {
+      req.continue().catch(() => {});
+    }
+  });
+  if (PROXY_ENABLED && !NORD_ENABLED && proxyActive()) await page.authenticate({ username: PROXY_USER, password: PROXY_PASS });
+}
+
 async function fetchHtml(url, waitSelector, waitTimeout = 20000) {
   const b = await getBrowser();
   const page = await b.newPage();
   try {
-    await page.setUserAgent(USER_AGENT);
-    // Block heavy subresources: each Chrome request = one SOCKS5 CONNECT+auth to Nord,
-    // and bursty parallel connects get rejected ("upstream rejected credentials").
-    await page.setRequestInterception(true);
-    page.on('request', (req) => {
-      const t = req.resourceType();
-      if (t === 'image' || t === 'media' || t === 'font' || t === 'stylesheet') {
-        req.abort().catch(() => {});
-      } else {
-        req.continue().catch(() => {});
-      }
-    });
-    if (PROXY_ENABLED && !NORD_ENABLED && proxyActive()) await page.authenticate({ username: PROXY_USER, password: PROXY_PASS });
+    await setupPage(page);
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 45000 });
     if (page.url().startsWith('chrome-error://')) {
       throw new Error(`navigation failed (${page.url()})`);
@@ -187,7 +225,7 @@ async function fetchHtml(url, waitSelector, waitTimeout = 20000) {
       try {
         await page.waitForSelector(waitSelector, { timeout: waitTimeout });
       } catch {
-        console.warn(`[fetch] timed out waiting for ${waitSelector} on ${url}`);
+        console.warn(`${tag('fetch', C.yellow)} timed out waiting for ${waitSelector} on ${url}`);
       }
     }
     return await page.content();
@@ -196,18 +234,73 @@ async function fetchHtml(url, waitSelector, waitTimeout = 20000) {
   }
 }
 
-async function fetchWithFallback(url, waitSelector, waitTimeout) {
+async function fetchListingHtml() {
+  const listingUrl = `https://www.reddit.com/r/${SUBREDDIT}/new`;
+  const b = await getBrowser();
+  const page = await b.newPage();
   try {
-    return await fetchHtml(url, waitSelector, waitTimeout);
+    await setupPage(page);
+    await page.goto(listingUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
+    if (page.url().startsWith('chrome-error://')) {
+      throw new Error(`navigation failed (${page.url()})`);
+    }
+    try {
+      await page.waitForSelector('article', { timeout: 20000 });
+    } catch {
+      console.warn(`${tag('fetch', C.yellow)} timed out waiting for articles on listing`);
+    }
+    // The feed lazy-loads; scroll until we have FEED_SIZE articles or it stops growing
+    let count = 0;
+    for (let i = 0; i < 6; i++) {
+      count = await page.$$eval('article', (els) => els.length);
+      if (count >= FEED_SIZE) break;
+      await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+      await new Promise((r) => setTimeout(r, 1800));
+    }
+    return await page.content();
+  } finally {
+    await page.close();
+  }
+}
+
+async function withProxyFallback(fn) {
+  try {
+    return await fn();
   } catch (err) {
     if (proxyActive()) {
       proxyDisabled = true;
       await closeBrowser();
-      console.warn(`[proxy] FAILED (${err.message}) — falling back to direct connection for the rest of this run`);
-      return fetchHtml(url, waitSelector, waitTimeout);
+      console.warn(`${tag('proxy', C.yellow)} FAILED (${err.message}) — falling back to direct connection for the rest of this cycle (proxy retried next poll)`);
+      return fn();
     }
     throw err;
   }
+}
+
+async function fetchWithFallback(url, waitSelector, waitTimeout) {
+  return withProxyFallback(() => fetchHtml(url, waitSelector, waitTimeout));
+}
+
+function extractPostList(listingHtml, limit = FEED_SIZE) {
+  const $ = cheerio.load(listingHtml);
+  let articles = $('shreddit-feed').find('article');
+  if (!articles.length) articles = $('article');
+  const out = [];
+  articles.each((_, el) => {
+    if (out.length >= limit) return false;
+    const $a = $(el);
+    const link = $a.find('a[slot="full-post-link"]').first();
+    const href = (link.length ? link : $a.find('a').first()).attr('href');
+    if (!href) return undefined;
+    const post = $a.find('shreddit-post').first();
+    out.push({
+      url: absolutize(href),
+      postType: post.attr('post-type') || null,
+      postTitle: post.attr('post-title') || null,
+    });
+    return undefined;
+  });
+  return out;
 }
 
 function extractPostInfo(listingHtml) {
@@ -313,14 +406,14 @@ function buildEmptyPostPayload({ postUrl, postTitle, detail }) {
 
 async function reportEmptyPost(postUrl, postTitle, detail) {
   if (!DISCORD_WEBHOOK_URL) {
-    console.warn('[discord] empty post flagged but DISCORD_WEBHOOK_URL is not set; skipping alert.');
+    console.warn(`${tag('discord', C.magenta)} empty post flagged but DISCORD_WEBHOOK_URL is not set; skipping alert.`);
     return;
   }
   try {
     await sendDiscordAlert(buildEmptyPostPayload({ postUrl, postTitle, detail }));
-    console.log('[discord] empty-post alert sent.');
+    console.log(paint(C.green, `${tag('discord', C.magenta)} empty-post alert sent.`));
   } catch (err) {
-    console.error('[discord] empty-post alert failed:', err.message);
+    console.error(`${tag('discord', C.red)} empty-post alert failed:`, err.message);
   }
 }
 
@@ -352,84 +445,113 @@ async function inspectWithAiSniper(text) {
   return JSON.parse(raw);
 }
 
-async function pollOnce() {
-  const listingUrl = `https://www.reddit.com/r/${SUBREDDIT}/new`;
-  console.log(`[poll] ${new Date().toISOString()} fetching ${listingUrl}`);
-
-  const listingHtml = await fetchWithFallback(listingUrl, 'article');
-  const { href, postType, postTitle } = extractPostInfo(listingHtml);
-  if (!href) {
-    console.warn('[poll] no article found on listing page (layout may have changed or Reddit blocked the request)');
-    return;
-  }
-  const postUrl = absolutize(href);
-
-  if (postUrl === previousPostUrl) {
-    console.log('[poll] no new post (same as previous).');
-    return;
-  }
-
-  console.log(`[poll] new post detected: ${postUrl}${postType ? ` (type: ${postType})` : ''}`);
+async function processPost({ url, postType, postTitle }) {
+  console.log(`${tag('poll', C.cyan)} new post detected: ${url}${postType ? ` (type: ${postType})` : ''}`);
   // Empty posts never render shreddit-post-text-body; don't wait the full timeout for them
-  const postHtml = await fetchWithFallback(postUrl, 'shreddit-post-text-body', 8000);
+  const postHtml = await fetchWithFallback(url, 'shreddit-post-text-body', 8000);
   const text = extractPostText(postHtml);
   const postPageTitle = extractPostTitle(postHtml) || postTitle;
 
-  previousPostUrl = postUrl; // mark seen even if empty/scoring fails, so we don't rescan forever
-  try {
-    saveLastPost(postUrl);
-  } catch (err) {
-    console.error('[state] failed to persist last post:', err.message);
-  }
-
   if (!text) {
-    console.warn('[poll] post has no selftext (link/image post?); flagging as empty.');
-    await reportEmptyPost(postUrl, postPageTitle, 'No selftext/body content after loading the post page. Flagging for removal.');
+    console.warn(`${tag('poll', C.yellow)} post has no selftext (link/image post?); flagging as empty.`);
+    await reportEmptyPost(url, postPageTitle, 'No selftext/body content after loading the post page. Flagging for removal.');
     return;
   }
 
   const wordCount = countWords(text);
   if (wordCount < MIN_WORDS) {
-    console.log(`[poll] post too short (${wordCount} words < ${MIN_WORDS}); skipping AI-Sniper.`);
+    console.log(`${tag('poll', C.cyan)} post too short (${wordCount} words < ${MIN_WORDS}); skipping AI-Sniper.`);
     return;
   }
 
-  console.log(`[poll] extracted ${text.length} chars; sending to AI-Sniper...`);
+  console.log(`${tag('poll', C.cyan)} extracted ${text.length} chars; sending to AI-Sniper...`);
   try {
     const result = await inspectWithAiSniper(text);
-    console.log('=== AI-Sniper result ===');
-    console.log(JSON.stringify(formatResultSummary(result), null, 2));
+    const score = Number(result.ai_likelihood) || 0;
+    console.log(paint(C.bold + C.cyan, '=== AI-Sniper result ==='));
+    console.log(paint(scoreColor(score), JSON.stringify(formatResultSummary(result), null, 2)));
     if (shouldFlag(result)) {
       if (DISCORD_WEBHOOK_URL) {
         try {
-          await sendDiscordAlert(buildDiscordPayload({ postUrl, postTitle: postPageTitle, text, result }));
-          console.log('[discord] alert sent.');
+          await sendDiscordAlert(buildDiscordPayload({ postUrl: url, postTitle: postPageTitle, text, result }));
+          console.log(paint(C.green, `${tag('discord', C.magenta)} alert sent.`));
         } catch (err) {
-          console.error('[discord] alert failed:', err.message);
+          console.error(`${tag('discord', C.red)} alert failed:`, err.message);
         }
       } else {
-        console.warn('[discord] score over threshold but DISCORD_WEBHOOK_URL is not set; skipping alert.');
+        console.warn(`${tag('discord', C.magenta)} score over threshold but DISCORD_WEBHOOK_URL is not set; skipping alert.`);
       }
     } else {
-      console.log(`[discord] ${Number(result.ai_likelihood).toFixed(1)}% below threshold ${AI_SNIPER_THRESHOLD}%; no alert.`);
+      console.log(`${tag('discord', C.magenta)} ${Number(result.ai_likelihood).toFixed(1)}% below threshold ${AI_SNIPER_THRESHOLD}%; no alert.`);
     }
   } catch (err) {
-    console.error('[poll] AI-Sniper call failed:', err.message);
+    console.error(`${tag('poll', C.red)} AI-Sniper call failed:`, err.message);
+  }
+}
+
+async function pollOnce() {
+  // Retry the proxy each cycle: fallback is per-cycle, not permanent for the process
+  if (proxyConfigured && proxyDisabled) {
+    proxyDisabled = false;
+    console.log(`${tag('proxy', C.yellow)} retrying proxy for this cycle`);
+  }
+  const listingUrl = `https://www.reddit.com/r/${SUBREDDIT}/new`;
+  console.log(`${tag('poll', C.cyan)} ${new Date().toISOString()} fetching ${listingUrl}`);
+
+  const listingHtml = await withProxyFallback(() => fetchListingHtml());
+  const posts = extractPostList(listingHtml, FEED_SIZE);
+  if (posts.length === 0) {
+    console.warn(`${tag('poll', C.yellow)} no articles found on listing page (layout may have changed or Reddit blocked the request)`);
+    return;
+  }
+
+  // First run (no seen-list on disk): prime it without scoring, so we don't
+  // blast Discord with up to FEED_SIZE posts that were already on the feed.
+  if (!seenPrimed) {
+    seenPrimed = true;
+    seenPosts = mergeSeen(seenPosts, posts.map((p) => p.url));
+    try {
+      saveSeen(seenPosts);
+    } catch (err) {
+      console.error(`${tag('state', C.red)} failed to persist seen list:`, err.message);
+    }
+    console.log(`${tag('state', C.gray)} priming seen list with ${posts.length} current posts (nothing scored on first run).`);
+    return;
+  }
+
+  const unseen = posts.filter((p) => !seenPosts.includes(p.url));
+  if (unseen.length === 0) {
+    console.log(`${tag('poll', C.cyan)} no new posts (checked top ${posts.length}).`);
+    return;
+  }
+
+  // Oldest first so alerts/scoring happen in chronological order
+  for (const post of unseen.reverse()) {
+    try {
+      await processPost(post);
+    } catch (err) {
+      console.error(`${tag('poll', C.cyan)} failed to process ${post.url}:`, err.message);
+    }
+    seenPosts = mergeSeen(seenPosts, [post.url]); // mark seen even on failure so we don't hot-loop on a bad post
+    try {
+      saveSeen(seenPosts);
+    } catch (err) {
+      console.error(`${tag('state', C.red)} failed to persist seen list:`, err.message);
+    }
   }
 }
 
 async function main() {
   sweepOrphanedBrowsers();
   const proxyDesc = NORD_ENABLED ? `ON (socks5 via local relay -> ${(process.env.NORDVPN_SOCKS5_PROXY_HOST || '').trim()})` : PROXY_ENABLED ? `ON (${PROXY_SCHEME}://${PROXY_HOST}:${PROXY_PORT})` : 'OFF (direct connection)';
-  console.log(`AI-Sniper JS bot started for r/${SUBREDDIT} (every ${POLL_INTERVAL_MS / 1000}s, endpoint=${AI_SNIPER_ENDPOINT}, proxy=${proxyDesc})`);
-  if (previousPostUrl) console.log(`[state] resuming; last seen post: ${previousPostUrl}`);
-  // Prime previousPostUrl so we don't score the current top post on startup? No — user asked to check the first new post; score on change only.
-  // eslint-disable-next-line no-constant-condition
+  console.log(paint(C.bold + C.cyan, `AI-Sniper JS bot started for r/${SUBREDDIT} (every ${POLL_INTERVAL_MS / 1000}s, endpoint=${AI_SNIPER_ENDPOINT}, proxy=${proxyDesc})`));
+  console.log(`${tag('state', C.gray)} seen list: ${seenPosts.length} post(s) tracked`);
+  // Scrolled listing is only needed to discover new posts; individual post pages do the rest.
   while (true) {
     try {
       await pollOnce();
     } catch (err) {
-      console.error('[poll] cycle failed:', err.message);
+      console.error(`${tag('poll', C.red)} cycle failed:`, err.message);
     }
     await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS));
   }
@@ -453,4 +575,4 @@ if (require.main === module) {
   main();
 }
 
-module.exports = { shouldFlag, formatResultSummary, buildDiscordPayload, buildEmptyPostPayload, extractFirstPostHref, extractPostInfo, extractPostText, extractPostTitle, absolutize, loadLastPost, saveLastPost, countWords };
+module.exports = { shouldFlag, formatResultSummary, buildDiscordPayload, buildEmptyPostPayload, extractFirstPostHref, extractPostInfo, extractPostList, extractPostText, extractPostTitle, absolutize, loadLastPost, saveLastPost, loadSeen, mergeSeen, countWords };

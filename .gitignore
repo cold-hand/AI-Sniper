@@ -16,3 +16,4 @@ frontend/.env
 frontend/.env.*
 
 .last-post
+.seen-posts.json

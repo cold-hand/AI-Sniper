@@ -133,3 +133,33 @@ test('buildEmptyPostPayload flags post for removal without AI scores', () => {
   assert.match(p.embeds[0].fields[1].value, /image/);
   assert.strictEqual(p.embeds[0].fields[0].value, 'My title');
 });
+
+test('mergeSeen dedupes, appends, and caps', () => {
+  const { mergeSeen } = require('./bot');
+  const merged = mergeSeen(['a', 'b'], ['b', 'c', 'a', 'd']);
+  assert.deepStrictEqual(merged, ['a', 'b', 'c', 'd']);
+  const capped = mergeSeen(['1', '2', '3'], ['4', '5'], 3);
+  assert.deepStrictEqual(capped, ['3', '4', '5']);
+});
+
+test('loadSeen returns [] for missing or corrupt files', () => {
+  const { loadSeen } = require('./bot');
+  const os = require('os');
+  const tmp = require('path').join(os.tmpdir(), 'seen-test-' + Date.now() + '.json');
+  assert.deepStrictEqual(loadSeen(tmp), []);
+  fs.writeFileSync(tmp, 'not json');
+  assert.deepStrictEqual(loadSeen(tmp), []);
+  fs.writeFileSync(tmp, JSON.stringify(['u1', 'u2']));
+  assert.deepStrictEqual(loadSeen(tmp), ['u1', 'u2']);
+});
+
+test('extractPostList returns up to N posts with urls, types and titles', () => {
+  const { extractPostList } = require('./bot');
+  const mk = (i) => `<article><shreddit-post post-type="image" post-title="t${i}"></shreddit-post><a slot="full-post-link" href="/r/x/comments/${i}/"></a></article>`;
+  const html = `<shreddit-feed>${Array.from({ length: 12 }, (_, i) => mk(i)).join('')}</shreddit-feed>`;
+  const list = extractPostList(html, 10);
+  assert.strictEqual(list.length, 10);
+  assert.strictEqual(list[0].url, 'https://www.reddit.com/r/x/comments/0/');
+  assert.strictEqual(list[0].postType, 'image');
+  assert.strictEqual(list[0].postTitle, 't0');
+});
