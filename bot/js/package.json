@@ -12,6 +12,8 @@
   "dependencies": {
     "cheerio": "^1.2.0",
     "dotenv": "^18.0.10",
-    "puppeteer": "^26.3.0"
+    "puppeteer": "^26.3.0",
+    "puppeteer-extra": "^3.3.6",
+    "puppeteer-extra-plugin-stealth": "^2.11.2"
   }
 }

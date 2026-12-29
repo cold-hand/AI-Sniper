@@ -19,11 +19,13 @@ const paint = (code, s) => (useColor ? code + s + C.reset : String(s));
 const tag = (name, code) => paint(code, `[${name}]`);
 const scoreColor = (score) => (score >= 80 ? C.red : score >= AI_SNIPER_THRESHOLD ? C.yellow : C.green);
 
-// Load bot/.env (one level up), fall back to local .env
-const envPath = fs.existsSync(path.join(__dirname, '..', '.env'))
-  ? path.join(__dirname, '..', '.env')
-  : path.join(__dirname, '.env');
-dotenv.config({ path: envPath });
+// Load bot/.env first, then repo root .env as fallback (shared repo-level keys, if any)
+const botEnvPath = path.join(__dirname, '..', '.env');
+const localEnvPath = path.join(__dirname, '.env');
+const rootEnvPath = path.join(__dirname, '..', '..', '.env');
+if (fs.existsSync(botEnvPath)) dotenv.config({ path: botEnvPath });
+else if (fs.existsSync(localEnvPath)) dotenv.config({ path: localEnvPath });
+if (fs.existsSync(rootEnvPath)) dotenv.config({ path: rootEnvPath });
 
 const SUBREDDIT = (process.env.SUBREDDITS || '').split(',')[0].trim();
 const AI_SNIPER_ENDPOINT = process.env.AI_SNIPER_ENDPOINT || 'http://127.0.0.1:8755/ensemble/inspect';
@@ -48,7 +50,7 @@ const PROXY_ENABLED = Boolean(PROXY_HOST && PROXY_USER && PROXY_PASS);
 // Webshare free tier speaks HTTP CONNECT; NordVPN SOCKS5 speaks SOCKS5. Override with PROXY_SCHEME if needed.
 const PROXY_SCHEME = (process.env.PROXY_SCHEME || (USING_WEBSHARE ? 'http' : 'socks5')).trim();
 const DISCORD_WEBHOOK_URL = (process.env.DISCORD_WEBHOOK_URL || '').trim();
-const AI_SNIPER_THRESHOLD = Number(process.env.AI_SNIPER_THRESHOLD || 65);
+const AI_SNIPER_THRESHOLD = Number(process.env.AI_SNIPER_THRESHOLD || 70);
 const USER_AGENT =
   process.env.REDDIT_USER_AGENT ||
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -376,14 +378,29 @@ function formatLayerScores(scores) {
     .slice(0, 1024);
 }
 
-function buildDiscordPayload({ postUrl, postTitle, text, result }) {
+function formatExternalResults(external) {
+  if (!external) return null;
+  const fmt = (r) => {
+    if (!r) return 'N/A';
+    if (typeof r.score === 'number' && Number.isFinite(r.score)) return `${r.score.toFixed(1)}% AI`;
+    return 'N/A';
+  };
+  const lines = [];
+  if (external.zerogpt) lines.push(`ZeroGPT: ${fmt(external.zerogpt)}`);
+  if (external.copyleaks) lines.push(`Copyleaks: ${fmt(external.copyleaks)}`);
+  return lines.length ? lines.join('\n') : null;
+}
+
+function buildDiscordPayload({ postUrl, postTitle, text, result, external = null }) {
   const score = Number(result.ai_likelihood);
   const excerpt = text.length > 300 ? `${text.slice(0, 300)}…` : text;
   const fields = [
     { name: 'Post', value: (postTitle || postUrl).slice(0, 1024) },
     { name: 'Verdict', value: String(result.verdict || 'unknown'), inline: true },
-    { name: 'Judge scores', value: formatLayerScores(result.layer_scores) },
   ];
+  const other = formatExternalResults(external);
+  if (other) fields.push({ name: 'Other AI results', value: other.slice(0, 1024) });
+  fields.push({ name: 'Judge scores', value: formatLayerScores(result.layer_scores) });
   if (result.judge_reasoning) {
     fields.push({ name: 'Judge reasoning', value: String(result.judge_reasoning).slice(0, 1024) });
   }
@@ -484,16 +501,32 @@ async function processPost({ url, postType, postTitle }) {
     const score = Number(result.ai_likelihood) || 0;
     console.log(paint(C.bold + C.cyan, '=== AI-Sniper result ==='));
     console.log(paint(scoreColor(score), JSON.stringify(formatResultSummary(result), null, 2)));
+    // External detectors are best-effort: failures degrade to "N/A", never block the run.
+    // Runs for every scored post (user wants the ZeroGPT score in the console regardless of verdict);
+    // the Discord alert itself still only fires on shouldFlag().
+    let external = null;
+    try {
+      const { checkExternalDetectors } = require('./ai-detectors');
+      external = await checkExternalDetectors(text);
+      const zg = external.zerogpt;
+      const zgScore = zg && typeof zg.score === 'number' ? `${zg.score.toFixed(1)}% AI` : 'N/A';
+      console.log(`${tag('zerogpt', C.cyan)} ${zgScore}`);
+      if (zg && zg.error) console.warn(`${tag('zerogpt', C.yellow)} check failed: ${zg.error}`);
+    } catch (err) {
+      console.warn(`${tag('detectors', C.yellow)} external check failed: ${err.message}`);
+    }
     if (shouldFlag(result)) {
       if (DISCORD_WEBHOOK_URL) {
         try {
-          await sendDiscordAlert(buildDiscordPayload({ postUrl: url, postTitle: postPageTitle, text, result }));
+          await sendDiscordAlert(
+            buildDiscordPayload({ postUrl: url, postTitle: postPageTitle, text, result, external })
+          );
           console.log(paint(C.green, `${tag('discord', C.magenta)} alert sent.`));
         } catch (err) {
           console.error(`${tag('discord', C.red)} alert failed:`, err.message);
         }
       } else {
-        console.warn(`${tag('discord', C.magenta)} score over threshold but DISCORD_WEBHOOK_URL is not set; skipping alert.`);
+        console.warn(`${tag('discord', C.magenta)} DISCORD_WEBHOOK_URL is not set; skipping alert.`);
       }
     } else {
       console.log(`${tag('discord', C.magenta)} ${Number(result.ai_likelihood).toFixed(1)}% below threshold ${AI_SNIPER_THRESHOLD}%; no alert.`);
@@ -589,4 +622,4 @@ if (require.main === module) {
   main();
 }
 
-module.exports = { shouldFlag, formatResultSummary, buildDiscordPayload, buildEmptyPostPayload, extractFirstPostHref, extractPostInfo, extractPostList, extractPostText, extractPostTitle, absolutize, loadLastPost, saveLastPost, loadSeen, mergeSeen, countWords };
+module.exports = { shouldFlag, formatExternalResults, formatResultSummary, buildDiscordPayload, buildEmptyPostPayload, extractFirstPostHref, extractPostInfo, extractPostList, extractPostText, extractPostTitle, absolutize, loadLastPost, saveLastPost, loadSeen, mergeSeen, countWords };

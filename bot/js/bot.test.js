@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const {
   shouldFlag,
+  formatExternalResults,
   buildDiscordPayload,
   extractFirstPostHref,
   extractPostText,
@@ -15,9 +16,23 @@ const os = require('os');
 const path = require('path');
 
 test('shouldFlag flags at and above threshold', () => {
-  assert.strictEqual(shouldFlag({ ai_likelihood: 65 }, 65), true);
-  assert.strictEqual(shouldFlag({ ai_likelihood: 71.7 }, 65), true);
-  assert.strictEqual(shouldFlag({ ai_likelihood: 64.9 }, 65), false);
+  assert.strictEqual(shouldFlag({ ai_likelihood: 70 }, 70), true);
+  assert.strictEqual(shouldFlag({ ai_likelihood: 71.7 }, 70), true);
+  assert.strictEqual(shouldFlag({ ai_likelihood: 69.9 }, 70), false);
+});
+
+test('formatExternalResults renders both detectors, errors included', () => {
+  assert.strictEqual(
+    formatExternalResults(null),
+    null
+  );
+  assert.strictEqual(
+    formatExternalResults({ zerogpt: { score: 89.4 }, copyleaks: { score: 100 } }),
+    'ZeroGPT: 89.4% AI\nCopyleaks: 100.0% AI'
+  );
+  const mixed = formatExternalResults({ zerogpt: { score: 12.3 }, copyleaks: { error: 'login wall' } });
+  assert.match(mixed, /ZeroGPT: 12\.3% AI/);
+  assert.match(mixed, /Copyleaks: N\/A/);
 });
 
 test('shouldFlag rejects missing/invalid scores', () => {
@@ -48,6 +63,30 @@ test('buildDiscordPayload includes score, verdict, url and truncates long text',
   assert.match(byName['Judge scores'], /llm_judge: 4\.20/);
   assert.match(byName['Judge reasoning'], /uniform sentence lengths/);
   assert.strictEqual(byName['Excerpt'].length, 301); // 300 chars + ellipsis
+});
+
+test('buildDiscordPayload includes Other AI results field when external data provided', () => {
+  const payload = buildDiscordPayload({
+    postUrl: 'https://example.com/p',
+    postTitle: 'T',
+    text: 'body',
+    result: { ai_likelihood: 88, verdict: 'likely' },
+    external: { zerogpt: { score: 89.4 }, copyleaks: { error: 'login wall' } },
+  });
+  const byName = Object.fromEntries(payload.embeds[0].fields.map((f) => [f.name, f.value]));
+  assert.match(byName['Other AI results'], /ZeroGPT: 89\.4% AI/);
+  assert.match(byName['Other AI results'], /Copyleaks: N\/A/);
+});
+
+test('buildDiscordPayload omits Other AI results field without external data', () => {
+  const payload = buildDiscordPayload({
+    postUrl: 'https://example.com/p',
+    postTitle: 'T',
+    text: 'body',
+    result: { ai_likelihood: 88, verdict: 'likely' },
+  });
+  const names = payload.embeds[0].fields.map((f) => f.name);
+  assert.ok(!names.includes('Other AI results'));
 });
 
 test('buildDiscordPayload omits reasoning field when absent and shows n/a scores', () => {
