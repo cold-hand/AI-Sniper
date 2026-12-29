@@ -387,7 +387,6 @@ function formatExternalResults(external) {
   };
   const lines = [];
   if (external.zerogpt) lines.push(`ZeroGPT: ${fmt(external.zerogpt)}`);
-  if (external.copyleaks) lines.push(`Copyleaks: ${fmt(external.copyleaks)}`);
   return lines.length ? lines.join('\n') : null;
 }
 

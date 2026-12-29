@@ -1,22 +1,19 @@
 /**
- * External AI detectors via headless Chrome (puppeteer-extra + stealth).
+ * External AI detectors via headless Chrome.
  *
  * - ZeroGPT: https://www.zerogpt.com — free web UI, no login needed.
- *   Stealth is required: plain headless gets a fingerprinted, constant
- *   (wrong) score; stealth matches the real browser result.
- * - Copyleaks was evaluated and dropped (the web scan requires a signed-in
- *   session; anonymous scans silently no-op). Re-add as a sibling function
- *   if a logged-in profile or API key ever lands.
+ *   Plain headless works (verified to match the real-browser score), as long
+ *   as the parser anchors on the "Your Text is ..." result block and not on
+ *   marketing stats elsewhere on the page.
+ * - Copyleaks was evaluated and dropped (Cloudflare Turnstile; the scan never
+ *   fires from automation).
  *
  * Best-effort: failures never block the AI-Sniper alert — callers get an
- * {error} entry and surface "unavailable" in Discord.
+ * {error} entry and surface "N/A" in Discord.
  */
 'use strict';
 
-const puppeteer = require('puppeteer-extra');
-const StealthPlugin = require('puppeteer-extra-plugin-stealth');
-
-puppeteer.use(StealthPlugin());
+const puppeteer = require('puppeteer');
 
 const MAX_CHARS = 12000;
 const SCAN_TIMEOUT_S = 75;
@@ -24,7 +21,7 @@ const SCAN_TIMEOUT_S = 75;
 async function launchBrowser() {
   return puppeteer.launch({
     headless: true,
-    args: ['--no-sandbox', '--disable-blink-features=AutomationControlled'],
+    args: ['--no-sandbox'],
   });
 }
 

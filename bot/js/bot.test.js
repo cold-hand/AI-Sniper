@@ -21,18 +21,16 @@ test('shouldFlag flags at and above threshold', () => {
   assert.strictEqual(shouldFlag({ ai_likelihood: 69.9 }, 70), false);
 });
 
-test('formatExternalResults renders both detectors, errors included', () => {
+test('formatExternalResults renders zerogpt score and N/A on failure', () => {
   assert.strictEqual(
     formatExternalResults(null),
     null
   );
   assert.strictEqual(
-    formatExternalResults({ zerogpt: { score: 89.4 }, copyleaks: { score: 100 } }),
-    'ZeroGPT: 89.4% AI\nCopyleaks: 100.0% AI'
+    formatExternalResults({ zerogpt: { score: 89.4 } }),
+    'ZeroGPT: 89.4% AI'
   );
-  const mixed = formatExternalResults({ zerogpt: { score: 12.3 }, copyleaks: { error: 'login wall' } });
-  assert.match(mixed, /ZeroGPT: 12\.3% AI/);
-  assert.match(mixed, /Copyleaks: N\/A/);
+  assert.strictEqual(formatExternalResults({ zerogpt: { error: 'timeout' } }), 'ZeroGPT: N/A');
 });
 
 test('shouldFlag rejects missing/invalid scores', () => {
@@ -71,11 +69,10 @@ test('buildDiscordPayload includes Other AI results field when external data pro
     postTitle: 'T',
     text: 'body',
     result: { ai_likelihood: 88, verdict: 'likely' },
-    external: { zerogpt: { score: 89.4 }, copyleaks: { error: 'login wall' } },
+    external: { zerogpt: { score: 89.4 } },
   });
   const byName = Object.fromEntries(payload.embeds[0].fields.map((f) => [f.name, f.value]));
   assert.match(byName['Other AI results'], /ZeroGPT: 89\.4% AI/);
-  assert.match(byName['Other AI results'], /Copyleaks: N\/A/);
 });
 
 test('buildDiscordPayload omits Other AI results field without external data', () => {
