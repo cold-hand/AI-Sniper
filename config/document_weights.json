@@ -11,7 +11,7 @@
     "llm_judge_secondary",
     "llm_judge_secondary_specificity"
   ],
-  "bias": -10.4341,
+  "bias": -7.227,
   "weights": {
     "window_logit_mean": 0.0,
     "window_logit_p90": 0.0,
@@ -19,9 +19,9 @@
     "estimated_ai_share": 0.0,
     "binoculars": 0.0,
     "stylometry": 0.0,
-    "llm_judge": 0.3257,
+    "llm_judge": 1.0892,
     "llm_judge_specificity": 0.0,
-    "llm_judge_secondary": 2.583,
+    "llm_judge_secondary": 1.0892,
     "llm_judge_secondary_specificity": 0.0
   }
 }

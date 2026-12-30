@@ -186,7 +186,10 @@ def test_layer3_inspectors_are_registered_and_receive_raw_text():
             return {"message": {"content": self.payload}}
 
     chat = ScriptedJudgeChat()
-    container, _weights, _calls = make_layer2_container(judge_client_factory=lambda s: chat)
+    container, _weights, _calls = make_layer2_container(
+        Settings(layer1_provider="ollama", cloud_only=False, ollama_judge_votes=1, ollama_judge_secondary_model=None),
+        judge_client_factory=lambda s: chat,
+    )
     container.build()
     stylometry = container.registry.get("stylometry")
     judge = container.registry.get("llm_judge")

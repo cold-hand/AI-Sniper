@@ -51,15 +51,15 @@ def test_cloud_only_container_skips_local_models_and_wires_dual_judges():
 
     assert container.registry.names() == ["stylometry", "llm_judge", "llm_judge_secondary"]
     assert container.registry.default_name() == "llm_judge"
-    assert isinstance(container.registry.get("llm_judge"), LlmJudgeInspector)
+    assert isinstance(container.registry.get("llm_judge"), VotingJudgeInspector)
     assert isinstance(container.registry.get("llm_judge_secondary"), VotingJudgeInspector)
-    # 1 primary judge client + 5 parallel secondary vote clients, all distinct
-    assert len(clients) == 6
-    assert len({id(c) for c in clients}) == 6
+    # 5 primary judge clients + 5 secondary judge clients, all distinct
+    assert len(clients) == 10
+    assert len({id(c) for c in clients}) == 10
 
     result = container.document_use_case.execute("This is a sample Reddit post for moderator review.")
     assert result.layer_scores["llm_judge"] == pytest.approx(4.2)
     assert result.layer_scores["llm_judge_secondary"] == pytest.approx(4.5)
     assert result.window_config == {"mode": "cloud_only"}
-    assert result.ai_likelihood > 65.0
+    assert result.ai_likelihood > 70.0
     assert result.flag_for_review is True

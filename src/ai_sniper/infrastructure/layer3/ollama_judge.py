@@ -124,28 +124,25 @@ class LlmJudgeInspector(DetectionMethod):
         return min(max(float(raw_score), SCORE_MIN), SCORE_MAX)
 
 
-def _consensus_average(values: list[float]) -> float:
-    """Drop the two values furthest from the median and average the tightest cluster.
+def _trimmed_mean(values: list[float]) -> float:
+    """Drop the single highest and lowest vote and average the rest.
 
-    With 5 votes, drops the 2 furthest outliers from the median and averages the
-    remaining 3 (handles both symmetric and same-side double outliers). Falls back
-    to the median when fewer than 4 votes succeed.
+    With 5 votes, drops min and max and averages the remaining 3. Falls back to
+    plain mean when fewer than 3 votes succeed.
     """
-    med = float(statistics.median(values))
-    if len(values) <= 3:
-        return med
-    keep = len(values) - 2
-    closest = sorted(values, key=lambda v: (abs(v - med), v))[:keep]
-    return float(statistics.fmean(closest))
+    ordered = sorted(values)
+    if len(ordered) >= 3:
+        ordered = ordered[1:-1]
+    return float(statistics.fmean(ordered))
 
 
 class VotingJudgeInspector(DetectionMethod):
-    """Runs multiple judge delegates in parallel and averages the tightest cluster.
+    """Runs multiple judge delegates in parallel and takes a trimmed mean.
 
-    With 5 votes, drops the 2 furthest outliers from the median and averages the
-    remaining 3 to dampen cloud-side GPU/MoE batching jitter without adding
-    wall-clock latency. Tolerates isolated malformed-JSON replies as long as at
-    least one vote succeeds.
+    With 5 votes, drops the highest and lowest vote and averages the remaining 3
+    to dampen cloud-side GPU/MoE batching jitter without adding wall-clock
+    latency. Tolerates isolated malformed-JSON replies as long as at least one
+    vote succeeds.
     """
 
     def __init__(self, judges: Sequence[LlmJudgeInspector]) -> None:
@@ -177,7 +174,7 @@ class VotingJudgeInspector(DetectionMethod):
         if not scores:
             raise LlmJudgeUnavailableError(f"all {len(self._judges)} judge votes failed: {last_error}") from last_error
         joined = " | ".join(dict.fromkeys(reasons))  # dedupe, keep order
-        return _consensus_average(scores), _consensus_average(specificities), joined
+        return _trimmed_mean(scores), _trimmed_mean(specificities), joined
 
 
 _MAX_SPECIFICITY = 5.0

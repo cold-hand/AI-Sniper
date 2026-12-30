@@ -13,7 +13,7 @@ from bot.domain.models import (
     PostSubmission,
 )
 
-DEFAULT_ALERT_THRESHOLD = 65.0
+DEFAULT_ALERT_THRESHOLD = 70.0
 MAX_TEXT_LENGTH = 40_000
 REDDIT_ORIGIN = "https://www.reddit.com"
 MAX_MODMAIL_SUBJECT_LENGTH = 100

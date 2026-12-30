@@ -72,6 +72,7 @@ class Settings:
     ensemble_weights_path: str = "config/ensemble_weights.json"
     enable_llm_judge: bool = True
     ollama_judge_model: str = "glm-5.3-flash:cloud"
+    ollama_judge_votes: int = 5
     ollama_judge_secondary_model: str | None = "inkling-2-small:cloud"
     ollama_judge_secondary_votes: int = 5
     cloud_only: bool = True
@@ -119,6 +120,7 @@ class Settings:
             ensemble_weights_path=env.get("ENSEMBLE_WEIGHTS_PATH", "config/ensemble_weights.json"),
             enable_llm_judge=_env_flag("ENABLE_LLM_JUDGE", default=True),
             ollama_judge_model=env.get("OLLAMA_JUDGE_MODEL", "glm-5.3-flash:cloud"),
+            ollama_judge_votes=max(1, int(env.get("OLLAMA_JUDGE_VOTES", "5"))),
             ollama_judge_secondary_model=(
                 env.get("OLLAMA_JUDGE_SECONDARY_MODEL", "inkling-2-small:cloud").strip() or None
             ),

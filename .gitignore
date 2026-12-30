@@ -17,3 +17,4 @@ frontend/.env.*
 
 .last-post
 .seen-posts.json
+.scribbr-session.json

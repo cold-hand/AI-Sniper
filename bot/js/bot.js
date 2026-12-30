@@ -378,6 +378,8 @@ function formatLayerScores(scores) {
     .slice(0, 1024);
 }
 
+const EXTERNAL_LABELS = { zerogpt: 'ZeroGPT', scribbr: 'Scribbr' };
+
 function formatExternalResults(external) {
   if (!external) return null;
   const fmt = (r) => {
@@ -386,7 +388,11 @@ function formatExternalResults(external) {
     return 'N/A';
   };
   const lines = [];
-  if (external.zerogpt) lines.push(`ZeroGPT: ${fmt(external.zerogpt)}`);
+  for (const [key, r] of Object.entries(external)) {
+    if (!r) continue;
+    const label = r.label || EXTERNAL_LABELS[key] || key;
+    lines.push(`${label}: ${fmt(r)}`);
+  }
   return lines.length ? lines.join('\n') : null;
 }
 
@@ -505,12 +511,13 @@ async function processPost({ url, postType, postTitle }) {
     // the Discord alert itself still only fires on shouldFlag().
     let external = null;
     try {
-      const { checkExternalDetectors } = require('./ai-detectors');
+      const { checkExternalDetectors } = require('./detectors');
       external = await checkExternalDetectors(text);
-      const zg = external.zerogpt;
-      const zgScore = zg && typeof zg.score === 'number' ? `${zg.score.toFixed(1)}% AI` : 'N/A';
-      console.log(`${tag('zerogpt', C.cyan)} ${zgScore}`);
-      if (zg && zg.error) console.warn(`${tag('zerogpt', C.yellow)} check failed: ${zg.error}`);
+      for (const [name, r] of Object.entries(external)) {
+        const scoreText = r && typeof r.score === 'number' ? `${r.score.toFixed(1)}% AI` : 'N/A';
+        console.log(`${tag(name, C.cyan)} ${scoreText}`);
+        if (r && r.error) console.warn(`${tag(name, C.yellow)} check failed: ${r.error}`);
+      }
     } catch (err) {
       console.warn(`${tag('detectors', C.yellow)} external check failed: ${err.message}`);
     }

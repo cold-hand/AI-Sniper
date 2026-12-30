@@ -148,26 +148,26 @@ def test_coerces_numeric_string_scores():
     assert specificity == 4.2
 
 
-def test_voting_judge_drops_two_furthest_outliers_and_tolerates_failures():
+def test_voting_judge_drops_highest_and_lowest_and_tolerates_failures():
     from ai_sniper.infrastructure.layer3 import VotingJudgeInspector
 
-    # Same-side double outlier: median is 3.2, drops 4.1 and 3.9, averages [3.1, 3.2, 3.2]
-    same_side = [
+    # 5 votes: drops lowest (2.5) and highest (4.5), averages middle 3 [3.1, 3.2, 3.3] -> 3.2
+    five = [
         make_judge(json.dumps({"score": s, "specificity": 3.0}))[0]
-        for s in (3.1, 3.2, 3.2, 3.9, 4.1)
+        for s in (4.5, 3.1, 2.5, 3.3, 3.2)
     ]
-    score, spec, _reasons = VotingJudgeInspector(same_side).inspect_rich("t")
-    assert score == pytest.approx((3.1 + 3.2 + 3.2) / 3.0)
+    score, spec, _reasons = VotingJudgeInspector(five).inspect_rich("t")
+    assert score == pytest.approx(3.2)
     assert spec == pytest.approx(3.0)
 
-    # Symmetric outliers: drops 2.5 and 4.0, averages [3.1, 3.2, 3.3]
-    symmetric = [
+    # 5 votes with asymmetric tail: drops lowest (3.1) and highest (4.1), averages [3.2, 3.2, 3.9]
+    skewed = [
         make_judge(json.dumps({"score": s, "specificity": 2.0}))[0]
-        for s in (2.5, 3.1, 3.2, 3.3, 4.0)
+        for s in (3.1, 3.2, 3.2, 3.9, 4.1)
     ]
-    assert VotingJudgeInspector(symmetric).inspect("t") == pytest.approx(3.2)
+    assert VotingJudgeInspector(skewed).inspect("t") == pytest.approx((3.2 + 3.2 + 3.9) / 3.0)
 
-    # Fewer than 4 succeeding votes falls back cleanly to median
+    # Fewer than 3 succeeding votes falls back cleanly to plain mean
     j1, _ = make_judge(json.dumps({"score": 2.7, "specificity": 3.0}))
     j3, _ = make_judge(json.dumps({"score": 3.8, "specificity": 4.0}))
     bad = LlmJudgeInspector(client=ExplodingChat(), model="inkling-2-small:cloud")

@@ -158,8 +158,8 @@ def test_cloud_only_dual_judge_scores_both_rich_and_flags_on_likelihood():
             return 4.6, 1.5, "secondary reason"
 
     scorer = LogisticEnsembleScorer(
-        bias=-10.4341,
-        weights={"llm_judge": 0.3257, "llm_judge_secondary": 2.583},
+        bias=-7.227,
+        weights={"llm_judge": 1.0892, "llm_judge_secondary": 1.0892},
         feature_order=["llm_judge", "llm_judge_secondary"],
     )
     use_case = InspectDocumentUseCase(
@@ -177,7 +177,7 @@ def test_cloud_only_dual_judge_scores_both_rich_and_flags_on_likelihood():
     assert "fake judge reason" in (result.judge_reasoning or "")
     assert "secondary reason" in (result.judge_reasoning or "")
     assert result.window_config == {"mode": "cloud_only"}
-    assert result.ai_likelihood > 65.0
+    assert result.ai_likelihood > 70.0
     assert result.flag_for_review is True
     assert "moderator review only" in result.review_policy["rule"]
 
@@ -194,8 +194,8 @@ def test_cloud_only_dual_judge_does_not_flag_low_likelihood():
             return self._score, 4.5, "fake reason"
 
     scorer = LogisticEnsembleScorer(
-        bias=-10.4341,
-        weights={"llm_judge": 0.3257, "llm_judge_secondary": 2.583},
+        bias=-7.227,
+        weights={"llm_judge": 1.0892, "llm_judge_secondary": 1.0892},
         feature_order=["llm_judge", "llm_judge_secondary"],
     )
     use_case = InspectDocumentUseCase(

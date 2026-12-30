@@ -36,7 +36,7 @@ class DocumentResult:
         return bool(self.review_policy.get("flag_for_review", False))
 
 
-LIKELY_REVIEW_THRESHOLD = 65.0
+LIKELY_REVIEW_THRESHOLD = 70.0
 
 
 def _score_method(name: str, method: DetectionMethod, text: str) -> tuple[dict[str, float], str | None]:

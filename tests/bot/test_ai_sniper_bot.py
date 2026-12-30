@@ -54,15 +54,15 @@ def test_domain_extract_and_evaluate() -> None:
     assert extract_scannable_text("  hi  ") == "hi"
     assert len(extract_scannable_text("x" * (MAX_TEXT_LENGTH + 100)) or "") == MAX_TEXT_LENGTH
 
-    assert DEFAULT_ALERT_THRESHOLD == 65.0
-    below = evaluate_score(InspectionScore(64.9, 64.9, "uncertain"))
+    assert DEFAULT_ALERT_THRESHOLD == 70.0
+    below = evaluate_score(InspectionScore(69.9, 69.9, "likely"))
     assert below.should_alert is False
 
-    by_overall = evaluate_score(InspectionScore(65.0, 10.0, "uncertain"))
+    by_overall = evaluate_score(InspectionScore(70.0, 10.0, "likely"))
     assert by_overall.should_alert is True
     assert by_overall.reasons == ("overall_likelihood",)
 
-    by_share = evaluate_score(InspectionScore(30.0, 65.0, "uncertain"))
+    by_share = evaluate_score(InspectionScore(30.0, 70.0, "unlikely"))
     assert by_share.should_alert is True
     assert by_share.reasons == ("estimated_ai_share",)
 

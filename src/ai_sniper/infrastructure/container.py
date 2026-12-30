@@ -262,28 +262,33 @@ class Container:
         if self._settings.enable_llm_judge:
             from .layer3 import LlmJudgeInspector, VotingJudgeInspector  # lazy: httpx stack
 
-            methods.append(
-                (
-                    "llm_judge",
-                    LlmJudgeInspector(
-                        client=self._judge_client_factory(self._settings),
-                        model=self._settings.ollama_judge_model,
-                    ),
-                )
-            )
-            if self._settings.ollama_judge_secondary_model:
-                votes = max(1, int(self._settings.ollama_judge_secondary_votes))
+            def _make_judge(model_name: str, votes: int) -> DetectionMethod:
+                count = max(1, int(votes))
                 delegates = [
                     LlmJudgeInspector(
                         client=self._judge_client_factory(self._settings),
-                        model=self._settings.ollama_judge_secondary_model,
+                        model=model_name,
                     )
-                    for _ in range(votes)
+                    for _ in range(count)
                 ]
-                secondary: DetectionMethod = (
-                    VotingJudgeInspector(delegates) if len(delegates) > 1 else delegates[0]
+                return VotingJudgeInspector(delegates) if len(delegates) > 1 else delegates[0]
+
+            methods.append(
+                (
+                    "llm_judge",
+                    _make_judge(self._settings.ollama_judge_model, self._settings.ollama_judge_votes),
                 )
-                methods.append(("llm_judge_secondary", secondary))
+            )
+            if self._settings.ollama_judge_secondary_model:
+                methods.append(
+                    (
+                        "llm_judge_secondary",
+                        _make_judge(
+                            self._settings.ollama_judge_secondary_model,
+                            self._settings.ollama_judge_secondary_votes,
+                        ),
+                    )
+                )
         if self._settings.enable_zerogpt:
             if not self._settings.zerogpt_api_key:
                 raise ValueError(
